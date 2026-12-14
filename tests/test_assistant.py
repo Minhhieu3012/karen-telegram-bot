@@ -11,6 +11,8 @@ from unittest.mock import AsyncMock, Mock
 
 from assistant import (
     DEFAULT_GEMINI_MODEL,
+    FALLBACK_EMPTY_REPLY,
+    FALLBACK_ERROR_REPLY,
     MAX_TOOL_ROUNDS,
     STATE_LAST_INTERACTION_ID,
     STATE_PENDING_DELETES,
@@ -676,6 +678,150 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
         await client.aclose()
         fake_aclose.assert_awaited_once()
         fake_close.assert_called_once()
+
+    async def test_gemini_interaction_client_raises_on_failed_statuses_and_errors_without_persisting_id(self) -> None:
+        fake_create = AsyncMock()
+        fake_sdk = SimpleNamespace(
+            aio=SimpleNamespace(
+                interactions=SimpleNamespace(create=fake_create),
+                aclose=AsyncMock(),
+            ),
+            close=Mock(),
+        )
+        client = GeminiInteractionClient(api_key="fake-key", sdk_client=fake_sdk)
+
+        # 1. Explicit failure statuses raise InteractionError
+        for status in ("failed", "cancelled", "budget_exceeded"):
+            with self.subTest(status=status):
+                fake_create.return_value = SimpleNamespace(
+                    id=f"int_{status}",
+                    status=status,
+                    output_text=None,
+                    steps=[],
+                    errors=None,
+                )
+                with self.assertRaises(InteractionError) as ctx:
+                    await client.create(
+                        model=DEFAULT_GEMINI_MODEL,
+                        input="Xin chào",
+                        system_instruction="sys",
+                        tools=[],
+                        previous_interaction_id="int_good",
+                    )
+                self.assertFalse(ctx.exception.is_invalid_previous_id)
+
+        # 2. Non-empty errors with no output_text and no function_calls raises InteractionError
+        fake_create.return_value = SimpleNamespace(
+            id="int_err_only",
+            status="completed",
+            output_text=None,
+            steps=[],
+            errors=[SimpleNamespace(message="Upstream model error")],
+        )
+        with self.assertRaises(InteractionError) as ctx_err:
+            await client.create(
+                model=DEFAULT_GEMINI_MODEL,
+                input="Xin chào",
+                system_instruction="sys",
+                tools=[],
+                previous_interaction_id="int_good",
+            )
+        self.assertFalse(ctx_err.exception.is_invalid_previous_id)
+        self.assertIn("Upstream model error", str(ctx_err.exception))
+
+        # 3. Error text mentioning invalid/expired previous interaction flags is_invalid_previous_id=True
+        fake_create.return_value = SimpleNamespace(
+            id="int_expired_status",
+            status="failed",
+            output_text=None,
+            steps=[],
+            errors=["Previous interaction expired"],
+        )
+        with self.assertRaises(InteractionError) as ctx_expired:
+            await client.create(
+                model=DEFAULT_GEMINI_MODEL,
+                input="Tiếp",
+                system_instruction="sys",
+                tools=[],
+                previous_interaction_id="int_old",
+            )
+        self.assertTrue(ctx_expired.exception.is_invalid_previous_id)
+
+        # 4. Same error without previous_interaction_id keeps is_invalid_previous_id=False
+        with self.assertRaises(InteractionError) as ctx_no_prev:
+            await client.create(
+                model=DEFAULT_GEMINI_MODEL,
+                input="Mới",
+                system_instruction="sys",
+                tools=[],
+                previous_interaction_id=None,
+            )
+        self.assertFalse(ctx_no_prev.exception.is_invalid_previous_id)
+
+        # 5. Unrelated 'invalid' error text must NOT trigger false-positive is_invalid_previous_id
+        fake_create.return_value = SimpleNamespace(
+            id="int_invalid_param",
+            status="failed",
+            output_text=None,
+            steps=[],
+            errors=["invalid input parameter"],
+        )
+        with self.assertRaises(InteractionError) as ctx_unrelated:
+            await client.create(
+                model=DEFAULT_GEMINI_MODEL,
+                input="Tiếp",
+                system_instruction="sys",
+                tools=[],
+                previous_interaction_id="int_old",
+            )
+        self.assertFalse(ctx_unrelated.exception.is_invalid_previous_id)
+
+        # 6. End-to-end with KarenAssistant.reply(): falls back to FALLBACK_ERROR_REPLY
+        #    (not FALLBACK_EMPTY_REPLY) and never persists the failed interaction ID
+        self.store.set_state(STATE_LAST_INTERACTION_ID, "int_prev_ok")
+        fake_create.return_value = SimpleNamespace(
+            id="int_failed_reply",
+            status="failed",
+            output_text=None,
+            steps=[],
+            errors=["Internal execution failure"],
+        )
+        assistant = self.make_assistant(client)
+        with self.assertLogs("karen.assistant", level="WARNING"):
+            reply = await assistant.reply("Kiểm tra lỗi trạng thái")
+        self.assertEqual(reply, FALLBACK_ERROR_REPLY)
+        self.assertNotEqual(reply, FALLBACK_EMPTY_REPLY)
+        self.assertEqual(self.store.get_state(STATE_LAST_INTERACTION_ID), "int_prev_ok")
+
+    async def test_gemini_interaction_client_aclose_runs_sync_close_even_if_aio_aclose_raises(self) -> None:
+        fake_aclose = AsyncMock(side_effect=RuntimeError("async close boom"))
+        fake_close = Mock()
+        fake_sdk = SimpleNamespace(
+            aio=SimpleNamespace(
+                interactions=SimpleNamespace(create=AsyncMock()),
+                aclose=fake_aclose,
+            ),
+            close=fake_close,
+        )
+        client = GeminiInteractionClient(api_key="fake-key", sdk_client=fake_sdk)
+
+        with self.assertRaisesRegex(RuntimeError, "async close boom"):
+            await client.aclose()
+
+        fake_aclose.assert_awaited_once()
+        fake_close.assert_called_once()
+
+    async def test_reply_normalizes_empty_saved_id_and_skips_persisting_empty_response_id(self) -> None:
+        self.store.set_state(STATE_LAST_INTERACTION_ID, "")
+        client = FakeInteractionClient([
+            InteractionResponse(id="", output_text="Trả lời không có id.", function_calls=()),
+        ])
+        assistant = self.make_assistant(client)
+
+        reply = await assistant.reply("Chào em")
+        self.assertEqual(reply, "Trả lời không có id.")
+        self.assertIsNone(client.calls[0].previous_interaction_id)
+        self.assertEqual(self.store.get_state(STATE_LAST_INTERACTION_ID), "")
 
 
 if __name__ == "__main__":

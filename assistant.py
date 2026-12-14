@@ -46,6 +46,7 @@ FALLBACK_EMPTY_REPLY = "Em đã ghi nhận rồi, Boss. Boss cần em hỗ trợ
 
 _ISO_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _MAX_SQLITE_INT = 2**63 - 1
+_FAILED_INTERACTION_STATUSES = frozenset({"failed", "cancelled", "budget_exceeded"})
 
 
 @dataclass(frozen=True)
@@ -200,16 +201,41 @@ def build_system_instruction(today: date) -> str:
     )
 
 
-def _is_invalid_previous_id_error(exc: Exception) -> bool:
-    status = getattr(exc, "code", None)
-    if status is None:
-        status = getattr(exc, "status_code", None)
-    if status in (400, 404):
-        return True
+def _is_invalid_previous_id_error(exc: Exception | str) -> bool:
+    if not isinstance(exc, str):
+        status = getattr(exc, "code", None)
+        if status is None:
+            status = getattr(exc, "status_code", None)
+        if status in (400, 404):
+            return True
     message = str(exc).lower()
     return "interaction" in message and any(
         marker in message for marker in ("not found", "expired", "invalid", "does not exist")
     )
+
+
+def _format_interaction_errors(errors: Any) -> str:
+    if not errors:
+        return ""
+    if isinstance(errors, (str, dict)):
+        items: list[Any] = [errors]
+    elif isinstance(errors, (list, tuple, set)):
+        items = list(errors)
+    else:
+        items = [errors]
+
+    parts: list[str] = []
+    for item in items:
+        if isinstance(item, str):
+            text = item.strip()
+        elif isinstance(item, dict):
+            text = str(item.get("message") or item.get("detail") or item).strip()
+        else:
+            msg = getattr(item, "message", None)
+            text = str(msg if msg is not None else item).strip()
+        if text:
+            parts.append(text)
+    return "; ".join(parts)
 
 
 class GeminiInteractionClient:
@@ -275,18 +301,40 @@ class GeminiInteractionClient:
                     )
                 )
 
+        output_text = getattr(interaction, "output_text", None)
+        raw_status = getattr(interaction, "status", None)
+        status = getattr(raw_status, "value", raw_status)
+        errors = getattr(interaction, "errors", None)
+        has_output_text = isinstance(output_text, str) and bool(output_text.strip())
+        if status in _FAILED_INTERACTION_STATUSES or (bool(errors) and not has_output_text and not calls):
+            error_text = _format_interaction_errors(errors)
+            is_invalid = (
+                previous_interaction_id is not None
+                and bool(error_text)
+                and _is_invalid_previous_id_error(error_text)
+            )
+            if error_text and status:
+                message = f"Interaction {status}: {error_text}"
+            elif error_text:
+                message = error_text
+            else:
+                message = f"Interaction ended with status '{status}'"
+            raise InteractionError(message, is_invalid_previous_id=is_invalid)
+
         return InteractionResponse(
             id=str(getattr(interaction, "id", None) or ""),
-            output_text=getattr(interaction, "output_text", None),
+            output_text=output_text,
             function_calls=tuple(calls),
         )
 
     async def aclose(self) -> None:
         aio = getattr(self._client, "aio", None)
-        if aio is not None and hasattr(aio, "aclose"):
-            await aio.aclose()
-        if hasattr(self._client, "close"):
-            self._client.close()
+        try:
+            if aio is not None and hasattr(aio, "aclose"):
+                await aio.aclose()
+        finally:
+            if hasattr(self._client, "close"):
+                self._client.close()
 
 
 def _parse_task_id(value: Any) -> int | None:
@@ -485,7 +533,7 @@ class KarenAssistant:
             system_instruction = build_system_instruction(today)
             tools = list(TOOL_DEFINITIONS)
             current_turn = self._next_turn()
-            saved_previous_id = self.store.get_state(STATE_LAST_INTERACTION_ID)
+            saved_previous_id = self.store.get_state(STATE_LAST_INTERACTION_ID) or None
 
             async def invoke(input_payload: Any, prev_id: str | None) -> InteractionResponse:
                 return await asyncio.wait_for(
@@ -518,7 +566,7 @@ class KarenAssistant:
                             raise
 
                     if not response.function_calls:
-                        if response.id:
+                        if response.id and response.id.strip():
                             self.store.set_state(STATE_LAST_INTERACTION_ID, response.id)
                         self._prune_expired_pending_deletes(current_turn)
                         text = (response.output_text or "").strip()
@@ -541,7 +589,7 @@ class KarenAssistant:
                         }
                         for call in response.function_calls
                     ]
-                    previous_id = response.id
+                    previous_id = response.id or None
             except TimeoutError:
                 LOGGER.warning("Gemini Interactions API quá thời gian chờ sau %.1fs.", self.timeout_seconds)
                 self._discard_current_turn_pending_deletes(current_turn)

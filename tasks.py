@@ -75,7 +75,8 @@ class TaskStore:
                 "INSERT INTO tasks (title, due_date) VALUES (?, ?) RETURNING id, title, due_date",
                 (title, due_date.isoformat()),
             ).fetchone()
-        assert row is not None
+        if row is None:
+            raise RuntimeError("Không thể tạo công việc mới.")
         return _to_task(row)
 
     def get(self, task_id: int) -> Task | None:

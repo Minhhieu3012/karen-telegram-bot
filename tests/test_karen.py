@@ -133,6 +133,27 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reassembled, long_reply)
         self.assertIn("<tag> & text", sent_messages[0].text)
 
+    async def test_chat_skips_whitespace_only_middle_chunk_while_splitter_stays_lossless(self):
+        from karen import split_telegram_message
+
+        reply_with_blank_middle = ("a" * 4096) + (" " * 4096) + "Kết thúc"
+        chunks = split_telegram_message(reply_with_blank_middle)
+        self.assertEqual(len(chunks), 3)
+        self.assertEqual("".join(chunks), reply_with_blank_middle)
+        self.assertEqual(chunks[1].strip(), "")
+
+        fake_assistant = AsyncMock()
+        fake_assistant.reply.return_value = reply_with_blank_middle
+        self.connect_dispatcher(assistant=fake_assistant)
+
+        requests = await self.command("Gửi nội dung có khoảng trắng dài")
+        self.assertIsInstance(requests[0], SendChatAction)
+        sent_messages = requests[1:]
+        self.assertEqual(len(sent_messages), 2)
+        self.assertTrue(all(isinstance(req, SendMessage) for req in sent_messages))
+        self.assertEqual([msg.text for msg in sent_messages], ["a" * 4096, "Kết thúc"])
+        self.assertTrue(all(msg.parse_mode is None for msg in sent_messages))
+
     async def test_reset_clears_conversation_state_and_replies_as_karen(self):
         from assistant import STATE_LAST_INTERACTION_ID, STATE_PENDING_DELETES
 

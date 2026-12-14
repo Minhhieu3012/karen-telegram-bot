@@ -142,4 +142,4 @@ Nếu lịch sử báo lỗi trước khi có `data/karen.log`, kiểm tra các 
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Bộ kiểm thử gồm 34 ca chạy 100% offline (không cần `.env`, không cần `GEMINI_API_KEY` hay kết nối mạng), sử dụng SQLite trong thư mục tạm và fake `InteractionClient` qua dispatcher của `aiogram`. Các ca kiểm thử bao quát lưu trữ SQLite và chuyển ngày theo giờ Việt Nam (`tests/test_tasks.py`), trợ lý AI và xác nhận xóa 2 bước (`tests/test_assistant.py`), định tuyến lệnh/hội thoại và phân quyền trên Telegram (`tests/test_karen.py`), cùng cơ chế chạy nền và che bí mật trong log (`tests/test_background.py`).
+Bộ kiểm thử tự động trong thư mục `tests/` chạy 100% offline (không cần `.env`, không cần `GEMINI_API_KEY` hay kết nối mạng), sử dụng SQLite trong thư mục tạm và fake `InteractionClient` qua dispatcher của `aiogram`. Các ca kiểm thử bao quát lưu trữ SQLite và chuyển ngày theo giờ Việt Nam (`tests/test_tasks.py`), trợ lý AI và xác nhận xóa 2 bước (`tests/test_assistant.py`), định tuyến lệnh/hội thoại và phân quyền trên Telegram (`tests/test_karen.py`), cùng cơ chế chạy nền và che bí mật trong log (`tests/test_background.py`).

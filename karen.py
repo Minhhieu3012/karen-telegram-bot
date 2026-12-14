@@ -296,7 +296,8 @@ def create_dispatcher(
             await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
         reply = await assistant.reply(message.text)
         for chunk in split_telegram_message(reply):
-            await message.answer(chunk, parse_mode=None)
+            if chunk.strip():
+                await message.answer(chunk, parse_mode=None)
 
     @dispatcher.callback_query(F.data.regexp(r"(?:done|page):[0-9]{1,19}\Z"))
     async def list_action(callback: CallbackQuery) -> None:
