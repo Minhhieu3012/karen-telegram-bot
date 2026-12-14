@@ -25,6 +25,7 @@ from assistant import (
     KarenAssistant,
     STATE_LAST_INTERACTION_ID,
     STATE_PENDING_DELETES,
+    default_thinking_level_for_model,
 )
 from tasks import Task, TaskStore, parse_add
 
@@ -32,6 +33,7 @@ from tasks import Task, TaskStore, parse_add
 BASE_DIR = Path(__file__).resolve().parent
 VIETNAM = ZoneInfo("Asia/Ho_Chi_Minh")
 TASKS_PER_PAGE = 10
+TYPING_REFRESH_SECONDS = 4.0
 LOGGER = logging.getLogger("karen")
 
 
@@ -85,6 +87,7 @@ class Settings:
     owner_id: int
     gemini_api_key: str | None = field(default=None, repr=False)
     gemini_model: str = DEFAULT_GEMINI_MODEL
+    gemini_thinking_level: str = field(default_factory=lambda: default_thinking_level_for_model(DEFAULT_GEMINI_MODEL))
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -98,11 +101,16 @@ class Settings:
 
         gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip() or None
         gemini_model = os.environ.get("KAREN_GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
+        gemini_thinking_level = (
+            os.environ.get("KAREN_GEMINI_THINKING_LEVEL", "").strip()
+            or default_thinking_level_for_model(gemini_model)
+        )
         return cls(
             token=token,
             owner_id=int(owner_id),
             gemini_api_key=gemini_api_key,
             gemini_model=gemini_model,
+            gemini_thinking_level=gemini_thinking_level,
         )
 
 
@@ -292,9 +300,32 @@ def create_dispatcher(
             )
             return
 
+        typing_task: asyncio.Task[None] | None = None
         if message.bot is not None:
-            await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
-        reply = await assistant.reply(message.text)
+            bot = message.bot
+            chat_id = message.chat.id
+            await bot.send_chat_action(chat_id, ChatAction.TYPING)
+
+            async def keep_typing() -> None:
+                while True:
+                    await asyncio.sleep(TYPING_REFRESH_SECONDS)
+                    try:
+                        await bot.send_chat_action(chat_id, ChatAction.TYPING)
+                    except TelegramNetworkError:
+                        return
+
+            typing_task = asyncio.create_task(keep_typing())
+
+        try:
+            reply = await assistant.reply(message.text)
+        finally:
+            if typing_task is not None:
+                typing_task.cancel()
+                try:
+                    await typing_task
+                except asyncio.CancelledError:
+                    pass
+
         for chunk in split_telegram_message(reply):
             if chunk.strip():
                 await message.answer(chunk, parse_mode=None)
@@ -348,9 +379,16 @@ async def run(settings: Settings, *, background: bool = False) -> None:
     store = TaskStore(database)
     assistant: KarenAssistant | None = None
     if settings.gemini_api_key:
-        client = GeminiInteractionClient(api_key=settings.gemini_api_key)
+        client = GeminiInteractionClient(
+            api_key=settings.gemini_api_key,
+            thinking_level=settings.gemini_thinking_level,
+        )
         assistant = KarenAssistant(store, client, model=settings.gemini_model)
-        LOGGER.info("Đã bật trợ lý AI Karen với model %s", settings.gemini_model)
+        LOGGER.info(
+            "Đã bật trợ lý AI Karen với model %s (thinking_level=%s)",
+            settings.gemini_model,
+            settings.gemini_thinking_level,
+        )
     else:
         LOGGER.info("Chưa đặt GEMINI_API_KEY; Karen chạy ở chế độ lệnh nhanh.")
 

@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from assistant import (
     DEFAULT_GEMINI_MODEL,
@@ -21,6 +21,7 @@ from assistant import (
     InteractionError,
     InteractionResponse,
     KarenAssistant,
+    default_thinking_level_for_model,
 )
 from tasks import TaskStore
 
@@ -664,7 +665,11 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
 
         # 6. HTTP 500 with previous_interaction_id -> is_invalid_previous_id=False
         fake_create.side_effect = FakeApiError("Internal Server Error", code=500)
-        with self.assertRaises(InteractionError) as ctx_500:
+        with (
+            patch("assistant.asyncio.sleep", new_callable=AsyncMock),
+            self.assertLogs("karen.assistant", level="WARNING"),
+            self.assertRaises(InteractionError) as ctx_500,
+        ):
             await client.create(
                 model=DEFAULT_GEMINI_MODEL,
                 input="Tiếp",
@@ -822,6 +827,127 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply, "Trả lời không có id.")
         self.assertIsNone(client.calls[0].previous_interaction_id)
         self.assertEqual(self.store.get_state(STATE_LAST_INTERACTION_ID), "")
+
+    def test_default_model_and_thinking_level_selection(self) -> None:
+        self.assertEqual(DEFAULT_GEMINI_MODEL, "gemini-3.5-flash-lite")
+        self.assertEqual(default_thinking_level_for_model("gemini-3.5-flash-lite"), "minimal")
+        self.assertEqual(default_thinking_level_for_model("gemini-3.1-flash-lite"), "minimal")
+        self.assertEqual(default_thinking_level_for_model("gemini-4-hydrogen"), "low")
+        self.assertEqual(default_thinking_level_for_model("gemini-4-neon"), "low")
+
+    async def test_gemini_interaction_client_disables_sdk_retry_passes_thinking_level_and_fast_retries_503(self) -> None:
+        class FakeStatusError(Exception):
+            def __init__(self, msg: str, code: int) -> None:
+                super().__init__(msg)
+                self.code = code
+
+        with patch("assistant.genai.Client") as mock_genai_client:
+            GeminiInteractionClient(api_key="fake-key", timeout_seconds=15.0)
+            mock_genai_client.assert_called_once_with(
+                api_key="fake-key",
+                http_options={"timeout": 15000, "retry_options": {"attempts": 1}},
+            )
+
+        fake_create = AsyncMock(
+            side_effect=[
+                FakeStatusError("Service Unavailable", 503),
+                FakeStatusError("Service Unavailable", 503),
+                SimpleNamespace(id="int_ok_3", status="completed", output_text="Chào Boss.", steps=[], errors=None),
+            ]
+        )
+        fake_sdk = SimpleNamespace(
+            aio=SimpleNamespace(interactions=SimpleNamespace(create=fake_create), aclose=AsyncMock()),
+            close=Mock(),
+        )
+        client = GeminiInteractionClient(api_key="fake-key", sdk_client=fake_sdk)
+
+        with (
+            patch("assistant.asyncio.sleep", new_callable=AsyncMock) as mock_sleep,
+            self.assertLogs("karen.assistant", level="WARNING") as retry_logs,
+        ):
+            res = await client.create(
+                model="gemini-3.5-flash-lite",
+                input="Chào Karen",
+                system_instruction="sys",
+                tools=[],
+                previous_interaction_id=None,
+            )
+
+        self.assertEqual(len(retry_logs.output), 2)
+
+        self.assertEqual(res.id, "int_ok_3")
+        self.assertEqual(res.output_text, "Chào Boss.")
+        self.assertEqual(fake_create.await_count, 3)
+        self.assertEqual(fake_create.await_args.kwargs["generation_config"], {"thinking_level": "minimal"})
+        self.assertEqual([call.args[0] for call in mock_sleep.await_args_list], [0.8, 1.6])
+
+        # For gemini-4-hydrogen, default thinking_level automatically maps to "low" (never invalid "minimal")
+        fake_create.reset_mock()
+        fake_create.side_effect = None
+        fake_create.return_value = SimpleNamespace(id="int_h", status="completed", output_text="OK", steps=[], errors=None)
+        await client.create(
+            model="gemini-4-hydrogen",
+            input="Chào",
+            system_instruction="sys",
+            tools=[],
+            previous_interaction_id=None,
+        )
+        self.assertEqual(fake_create.await_args.kwargs["generation_config"], {"thinking_level": "low"})
+
+        # Explicit thinking_level override is respected
+        client_custom = GeminiInteractionClient(api_key="fake-key", thinking_level="medium", sdk_client=fake_sdk)
+        await client_custom.create(
+            model="gemini-4-hydrogen",
+            input="Chào",
+            system_instruction="sys",
+            tools=[],
+            previous_interaction_id=None,
+        )
+        self.assertEqual(fake_create.await_args.kwargs["generation_config"], {"thinking_level": "medium"})
+
+        # Permanent HTTP 400 fails immediately on attempt 1 without sleeping or retrying
+        fake_create.reset_mock()
+        fake_create.side_effect = FakeStatusError("Bad Request", 400)
+        with patch("assistant.asyncio.sleep", new_callable=AsyncMock) as mock_sleep_400:
+            with self.assertRaises(InteractionError):
+                await client.create(
+                    model="gemini-3.5-flash-lite",
+                    input="Sai",
+                    system_instruction="sys",
+                    tools=[],
+                    previous_interaction_id=None,
+                )
+        self.assertEqual(fake_create.await_count, 1)
+        mock_sleep_400.assert_not_awaited()
+
+    async def test_reply_injects_live_open_tasks_snapshot_into_system_instruction(self) -> None:
+        self.store.add("Rà PR", date(2026, 12, 14))
+        self.store.add("Chốt báo cáo", date(2026, 12, 18))
+        self.store.add("Kiểm tra RFP", date(2026, 12, 13))
+
+        client = FakeInteractionClient([
+            InteractionResponse(id="int_snap_1", output_text="Boss có 3 việc đang mở.", function_calls=()),
+        ])
+        assistant = self.make_assistant(client)
+        await assistant.reply("Hôm nay anh có việc gì?")
+
+        sys_prompt = client.calls[0].system_instruction
+        for expected in ("#1", "Rà PR", "2026-12-14", "#2", "Chốt báo cáo", "2026-12-18", "#3", "Kiểm tra RFP", "2026-12-13"):
+            self.assertIn(expected, sys_prompt)
+        for section in ("Hôm nay", "Sắp tới", "Còn dang dở"):
+            self.assertIn(section, sys_prompt)
+
+        # Snapshot truncates cleanly when >50 open tasks exist and tells model to call list_tasks
+        for idx in range(4, 56):
+            self.store.add(f"Việc {idx}", date(2026, 12, 14))
+        client2 = FakeInteractionClient([
+            InteractionResponse(id="int_snap_2", output_text="Nhiều việc ạ.", function_calls=()),
+        ])
+        assistant2 = self.make_assistant(client2)
+        await assistant2.reply("Xem tất cả việc")
+        sys_prompt_large = client2.calls[0].system_instruction
+        self.assertIn("list_tasks", sys_prompt_large)
+        self.assertNotIn("Việc 55", sys_prompt_large)
 
 
 if __name__ == "__main__":

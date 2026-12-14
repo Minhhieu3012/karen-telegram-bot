@@ -14,9 +14,13 @@ from tasks import SECTIONS, Task, TaskStore
 
 
 VIETNAM = ZoneInfo("Asia/Ho_Chi_Minh")
-DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 MAX_TOOL_ROUNDS = 5
 DEFAULT_GEMINI_TIMEOUT_SECONDS = 30.0
+DEFAULT_GEMINI_REQUEST_TIMEOUT_SECONDS = 15.0
+MAX_TRANSIENT_RETRIES = 2
+RETRY_BASE_DELAY_SECONDS = 0.8
+MAX_SNAPSHOT_TASKS = 50
 
 STATE_LAST_INTERACTION_ID = "last_interaction_id"
 STATE_PENDING_DELETES = "pending_deletes"
@@ -47,6 +51,11 @@ FALLBACK_EMPTY_REPLY = "Em đã ghi nhận rồi, Boss. Boss cần em hỗ trợ
 _ISO_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _MAX_SQLITE_INT = 2**63 - 1
 _FAILED_INTERACTION_STATUSES = frozenset({"failed", "cancelled", "budget_exceeded"})
+_TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
+
+
+def default_thinking_level_for_model(model: str) -> str:
+    return "minimal" if "flash-lite" in model.lower() else "low"
 
 
 @dataclass(frozen=True)
@@ -175,10 +184,42 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 
-def build_system_instruction(today: date) -> str:
+def _format_open_tasks_snapshot(groups: dict[str, list[Task]]) -> str:
+    lines = ["Danh sách công việc đang mở hiện tại (dữ liệu thật từ SQLite):"]
+    shown = 0
+    total = sum(len(groups.get(section, ())) for section in SECTIONS)
+    if total == 0:
+        lines.append("- Hiện chưa có việc nào đang mở.")
+        return "\n".join(lines)
+
+    for section in SECTIONS:
+        tasks = groups.get(section, ())
+        if not tasks:
+            continue
+        section_lines: list[str] = []
+        for task in tasks:
+            if shown >= MAX_SNAPSHOT_TASKS:
+                break
+            title = " ".join(task.title.split())
+            section_lines.append(f"  * #{task.id} {title} (hạn {task.due_date.isoformat()})")
+            shown += 1
+        if section_lines:
+            lines.append(f"- {section}:")
+            lines.extend(section_lines)
+        if shown >= MAX_SNAPSHOT_TASKS:
+            break
+
+    if total > shown:
+        lines.append(
+            f"- ... và còn {total - shown} việc nữa; hãy gọi list_tasks nếu cần xem đầy đủ."
+        )
+    return "\n".join(lines)
+
+
+def build_system_instruction(today: date, open_tasks: dict[str, list[Task]] | None = None) -> str:
     weekday = WEEKDAYS_VI[today.weekday()]
     date_vi = f"{today.day:02d}/{today.month:02d}/{today.year:04d}"
-    return (
+    parts = [
         "Bạn là Karen, trợ lý AI cá nhân của Boss trên Telegram, lấy cảm hứng từ JARVIS và Karen "
         "trong Iron Man / Spider-Man.\n"
         f"Ngày hiện tại: Hôm nay là {weekday}, {date_vi} ({today.isoformat()}, giờ Việt Nam UTC+7, "
@@ -190,7 +231,9 @@ def build_system_instruction(today: date) -> str:
         "- Đầu ra là văn bản thuần gọn gàng (plain text), tránh lạm dụng ký tự Markdown như **, ## hay bảng.\n\n"
         "Quy tắc dữ liệu và an toàn bắt buộc:\n"
         "- Không bao giờ tự bịa danh sách công việc hay mã #id.\n"
-        "- Trước khi đánh dấu xong, dời hạn hoặc xóa việc theo tên/mô tả, luôn gọi list_tasks trước để lấy đúng #id.\n"
+        "- Nếu danh sách công việc đang mở đã được cung cấp ngay bên dưới và đầy đủ, hãy dùng trực tiếp "
+        "mã #id đó để trả lời hoặc gọi complete_task/reschedule_task/delete_task mà không cần gọi lặp list_tasks. "
+        "Chỉ gọi list_tasks khi danh sách bị rút gọn hoặc cần kiểm tra lại dữ liệu mới nhất.\n"
         "- Nếu có nhiều công việc cùng khớp mơ hồ, hỏi lại Boss chọn mã #id cụ thể trước khi thao tác.\n"
         "- Quy đổi mọi mốc thời gian tương đối (hôm nay, ngày mai, thứ Sáu tuần này, v.v.) theo ngày giờ Việt Nam "
         "ở trên sang định dạng YYYY-MM-DD.\n"
@@ -198,14 +241,27 @@ def build_system_instruction(today: date) -> str:
         "- Khi delete_task trả về status: confirmation_required, tuyệt đối không gọi delete_task lại ngay "
         "trong cùng lượt; hãy nêu rõ mã #id, tên việc, ngày hạn và hỏi Boss xác nhận. "
         "Chỉ gọi lại delete_task ở lượt tiếp theo sau khi Boss đồng ý rõ ràng."
-    )
+    ]
+    if open_tasks is not None:
+        parts.append(_format_open_tasks_snapshot(open_tasks))
+    return "\n\n".join(parts)
+
+
+def _extract_http_status(exc: Exception) -> int | None:
+    status = getattr(exc, "code", None)
+    if status is None:
+        status = getattr(exc, "status_code", None)
+    return status if isinstance(status, int) and not isinstance(status, bool) else None
+
+
+def _is_transient_api_error(exc: Exception) -> bool:
+    status = _extract_http_status(exc)
+    return status in _TRANSIENT_HTTP_STATUSES
 
 
 def _is_invalid_previous_id_error(exc: Exception | str) -> bool:
     if not isinstance(exc, str):
-        status = getattr(exc, "code", None)
-        if status is None:
-            status = getattr(exc, "status_code", None)
+        status = _extract_http_status(exc)
         if status in (400, 404):
             return True
     message = str(exc).lower()
@@ -243,20 +299,32 @@ class GeminiInteractionClient:
         self,
         api_key: str,
         *,
-        timeout_seconds: float = DEFAULT_GEMINI_TIMEOUT_SECONDS,
+        timeout_seconds: float = DEFAULT_GEMINI_REQUEST_TIMEOUT_SECONDS,
+        thinking_level: str | None = None,
+        max_transient_retries: int = MAX_TRANSIENT_RETRIES,
+        retry_base_delay_seconds: float = RETRY_BASE_DELAY_SECONDS,
         sdk_client: Any | None = None,
     ) -> None:
         self._timeout_seconds = timeout_seconds
+        self._thinking_level = thinking_level
+        self._max_transient_retries = max(0, max_transient_retries)
+        self._retry_base_delay_seconds = max(0.0, retry_base_delay_seconds)
         if sdk_client is not None:
             self._client = sdk_client
         else:
             self._client = genai.Client(
                 api_key=api_key,
-                http_options={"timeout": int(timeout_seconds * 1000)},
+                http_options={
+                    "timeout": int(timeout_seconds * 1000),
+                    "retry_options": {"attempts": 1},
+                },
             )
 
     def __repr__(self) -> str:
-        return f"GeminiInteractionClient(timeout_seconds={self._timeout_seconds!r})"
+        return (
+            f"GeminiInteractionClient(timeout_seconds={self._timeout_seconds!r}, "
+            f"thinking_level={self._thinking_level!r})"
+        )
 
     async def create(
         self,
@@ -267,26 +335,42 @@ class GeminiInteractionClient:
         tools: list[dict[str, Any]],
         previous_interaction_id: str | None = None,
     ) -> InteractionResponse:
+        thinking_level = self._thinking_level or default_thinking_level_for_model(model)
         kwargs: dict[str, Any] = {
             "model": model,
             "input": input,
             "system_instruction": system_instruction,
             "tools": tools,
+            "generation_config": {"thinking_level": thinking_level},
             "timeout": self._timeout_seconds,
         }
         if previous_interaction_id is not None:
             kwargs["previous_interaction_id"] = previous_interaction_id
 
-        try:
-            interaction = await self._client.aio.interactions.create(**kwargs)
-        except InteractionError:
-            raise
-        except Exception as exc:
-            is_invalid = previous_interaction_id is not None and _is_invalid_previous_id_error(exc)
-            raise InteractionError(
-                str(exc) or exc.__class__.__name__,
-                is_invalid_previous_id=is_invalid,
-            ) from exc
+        interaction: Any = None
+        for attempt in range(self._max_transient_retries + 1):
+            try:
+                interaction = await self._client.aio.interactions.create(**kwargs)
+                break
+            except InteractionError:
+                raise
+            except Exception as exc:
+                if attempt < self._max_transient_retries and _is_transient_api_error(exc):
+                    delay = self._retry_base_delay_seconds * (2**attempt)
+                    LOGGER.warning(
+                        "Gemini API tạm trả lỗi HTTP %s (lần %d/%d); thử lại sau %.1fs.",
+                        _extract_http_status(exc),
+                        attempt + 1,
+                        self._max_transient_retries + 1,
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                is_invalid = previous_interaction_id is not None and _is_invalid_previous_id_error(exc)
+                raise InteractionError(
+                    str(exc) or exc.__class__.__name__,
+                    is_invalid_previous_id=is_invalid,
+                ) from exc
 
         calls: list[FunctionCall] = []
         for step in getattr(interaction, "steps", None) or ():
@@ -530,7 +614,7 @@ class KarenAssistant:
     async def reply(self, user_text: str) -> str:
         async with self._lock:
             today = self.now().astimezone(VIETNAM).date()
-            system_instruction = build_system_instruction(today)
+            system_instruction = build_system_instruction(today, self.store.list_open(today))
             tools = list(TOOL_DEFINITIONS)
             current_turn = self._next_turn()
             saved_previous_id = self.store.get_state(STATE_LAST_INTERACTION_ID) or None

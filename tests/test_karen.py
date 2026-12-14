@@ -330,6 +330,30 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(second, EditMessageText)
         self.assertEqual(second.reply_markup.inline_keyboard[0][0].callback_data, "done:11")
 
+    async def test_chat_refreshes_typing_indicator_during_slow_reply_and_cleans_up(self):
+        import asyncio
+        import karen
+
+        class SlowAssistant:
+            async def reply(self, text):
+                await asyncio.sleep(0.06)
+                return f"Đã xong: {text}"
+
+            async def reset(self):
+                pass
+
+        self.connect_dispatcher(assistant=SlowAssistant())
+        with patch.object(karen, "TYPING_REFRESH_SECONDS", 0.015):
+            requests = await self.command("Xử lý giúp anh nhé")
+
+        typing_actions = [r for r in requests if isinstance(r, SendChatAction)]
+        sent_messages = [r for r in requests if isinstance(r, SendMessage)]
+        self.assertGreaterEqual(len(typing_actions), 2)
+        self.assertTrue(all(a.action == "typing" for a in typing_actions))
+        self.assertEqual(len(sent_messages), 1)
+        self.assertEqual(sent_messages[0].text, "Đã xong: Xử lý giúp anh nhé")
+        self.assertIsInstance(requests[-1], SendMessage)
+
 
 class SettingsTests(unittest.TestCase):
     def test_settings_load_the_token_and_numeric_owner_id(self):
@@ -341,7 +365,8 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.token, TOKEN)
         self.assertEqual(settings.owner_id, OWNER_ID)
         self.assertIsNone(settings.gemini_api_key)
-        self.assertEqual(settings.gemini_model, "gemini-4-hydrogen")
+        self.assertEqual(settings.gemini_model, "gemini-3.5-flash-lite")
+        self.assertEqual(settings.gemini_thinking_level, "minimal")
         self.assertNotIn(TOKEN, repr(settings))
 
     def test_settings_load_optional_gemini_key_and_model_without_exposing_secrets(self):
@@ -354,14 +379,15 @@ class SettingsTests(unittest.TestCase):
                 "KAREN_BOT_TOKEN": TOKEN,
                 "KAREN_OWNER_ID": str(OWNER_ID),
                 "GEMINI_API_KEY": f"  {api_key}  ",
-                "KAREN_GEMINI_MODEL": " gemini-3.5-flash-lite ",
+                "KAREN_GEMINI_MODEL": " gemini-4-hydrogen ",
             },
             clear=True,
         ):
             settings = Settings.from_env()
 
         self.assertEqual(settings.gemini_api_key, api_key)
-        self.assertEqual(settings.gemini_model, "gemini-3.5-flash-lite")
+        self.assertEqual(settings.gemini_model, "gemini-4-hydrogen")
+        self.assertEqual(settings.gemini_thinking_level, "low")
         self.assertNotIn(TOKEN, repr(settings))
         self.assertNotIn(api_key, repr(settings))
 
@@ -370,15 +396,31 @@ class SettingsTests(unittest.TestCase):
             {
                 "KAREN_BOT_TOKEN": TOKEN,
                 "KAREN_OWNER_ID": str(OWNER_ID),
+                "GEMINI_API_KEY": api_key,
+                "KAREN_GEMINI_MODEL": "gemini-4-hydrogen",
+                "KAREN_GEMINI_THINKING_LEVEL": " medium ",
+            },
+            clear=True,
+        ):
+            custom_thinking = Settings.from_env()
+        self.assertEqual(custom_thinking.gemini_thinking_level, "medium")
+
+        with patch.dict(
+            os.environ,
+            {
+                "KAREN_BOT_TOKEN": TOKEN,
+                "KAREN_OWNER_ID": str(OWNER_ID),
                 "GEMINI_API_KEY": "   ",
                 "KAREN_GEMINI_MODEL": "   ",
+                "KAREN_GEMINI_THINKING_LEVEL": "   ",
             },
             clear=True,
         ):
             blank_settings = Settings.from_env()
 
         self.assertIsNone(blank_settings.gemini_api_key)
-        self.assertEqual(blank_settings.gemini_model, "gemini-4-hydrogen")
+        self.assertEqual(blank_settings.gemini_model, "gemini-3.5-flash-lite")
+        self.assertEqual(blank_settings.gemini_thinking_level, "minimal")
 
     def test_configuration_errors_identify_the_variable_without_exposing_token(self):
         from karen import Settings

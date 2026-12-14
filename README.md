@@ -19,7 +19,8 @@ Mở `.env` và điền thông tin cấu hình. Biến môi trường đã đặ
 | `KAREN_BOT_TOKEN` | Bắt buộc. Token của bot riêng do [BotFather](https://t.me/BotFather) cấp. |
 | `KAREN_OWNER_ID` | Bắt buộc. ID dạng số của tài khoản Telegram dùng để nhắn cho bot. |
 | `GEMINI_API_KEY` | Tùy chọn. Khóa API để bật hội thoại tự nhiên bằng Gemini API; nếu bỏ trống, bot vẫn chạy các lệnh nhanh `/add`, `/list`. |
-| `KAREN_GEMINI_MODEL` | Tùy chọn. Tên model Gemini sử dụng cho trợ lý AI, mặc định là `gemini-4-hydrogen`. |
+| `KAREN_GEMINI_MODEL` | Tùy chọn. Tên model Gemini sử dụng cho trợ lý AI, mặc định là `gemini-3.5-flash-lite` (tối ưu độ trễ thấp; có thể đổi sang `gemini-4-hydrogen`). |
+| `KAREN_GEMINI_THINKING_LEVEL` | Tùy chọn. Mức suy luận (`minimal`, `low`, `medium`, `high`). Mặc định tự chọn `minimal` cho dòng `flash-lite` và `low` cho `gemini-4-*`. |
 
 `KAREN_OWNER_ID` là mã người gửi `message.from.id` khi tài khoản chủ gửi tin nhắn trong chat riêng với bot. Mã này có thể xem qua `getUpdates` của bot trước khi chạy polling. Giữ token trong `.env` hoặc biến môi trường cục bộ. [Telegram Bot API — getUpdates](https://core.telegram.org/bots/api#getupdates)
 
@@ -38,7 +39,7 @@ Karen lưu các việc và trạng thái hội thoại tại `data/tasks.sqlite3
 Mã nguồn được tách thành 3 tầng rõ ràng, dễ kiểm thử độc lập và mở rộng:
 
 - **[karen.py](karen.py)** — Tầng giao tiếp Telegram (`aiogram` v3 long-polling), nạp cấu hình từ `.env`/biến môi trường, lọc chat riêng theo `KAREN_OWNER_ID`, che bí mật trong nhật ký (`SecretRedactingFormatter`), chia nhỏ phản hồi theo giới hạn UTF-16 (`split_telegram_message`), và hỗ trợ chế độ nền `--background`.
-- **[assistant.py](assistant.py)** — Tầng trợ lý AI tích hợp Gemini Interactions API (`google-genai`), tách phụ thuộc qua `InteractionClient` protocol (`GeminiInteractionClient`), chạy vòng lặp gọi công cụ bất đồng bộ (tối đa `MAX_TOOL_ROUNDS = 5` vòng), ép xác nhận xóa 2 bước ở backend (`delete_task`), tự tạo phiên mới khi `previous_interaction_id` hết hạn, và tuần tự hóa lượt chat bằng `asyncio.Lock`.
+- **[assistant.py](assistant.py)** — Tầng trợ lý AI tích hợp Gemini Interactions API (`google-genai`), tách phụ thuộc qua `InteractionClient` protocol (`GeminiInteractionClient`), chèn snapshot danh sách việc đang mở vào `system_instruction` để giảm số lượt gọi API, tắt cơ chế ngủ 30 giây theo `Retry-After` của SDK để thay bằng retry nhanh có giới hạn cho lỗi tạm thời `503`/`5xx`, chạy vòng lặp gọi công cụ bất đồng bộ (tối đa `MAX_TOOL_ROUNDS = 5` vòng), ép xác nhận xóa 2 bước ở backend (`delete_task`), tự tạo phiên mới khi `previous_interaction_id` hết hạn, và tuần tự hóa lượt chat bằng `asyncio.Lock`.
 - **[tasks.py](tasks.py)** — Tầng lưu trữ SQLite với bảng `STRICT` (`tasks`, `assistant_state`), kiểm tra ràng buộc ngày/tiêu đề ngay ở schema và phân nhóm công việc theo giờ Việt Nam (`Asia/Ho_Chi_Minh`).
 
 ### Bảo mật và độ tin cậy
@@ -46,7 +47,7 @@ Mã nguồn được tách thành 3 tầng rõ ràng, dễ kiểm thử độc l
 - **Kiểm soát truy cập:** Bộ lọc dispatcher chỉ nhận tin nhắn và callback query từ chat riêng (`ChatType.PRIVATE`) của đúng `KAREN_OWNER_ID`.
 - **Bảo vệ bí mật:** Ẩn cả `KAREN_BOT_TOKEN` (`[TOKEN]`) và `GEMINI_API_KEY` (`[GEMINI_API_KEY]`) khỏi log; không lộ khóa bí mật trong `repr(Settings)`.
 - **Định dạng đầu ra an toàn:** Phản hồi AI xuất dạng văn bản thuần (`parse_mode=None`) và cắt theo từng đoạn tối đa 4096 đơn vị UTF-16 để tránh lỗi định dạng hoặc tràn độ dài tin nhắn Telegram.
-- **Chịu lỗi và dự phòng:** Áp dụng timeout 30 giây cho mỗi lần gọi Gemini API và tự trả lời thông báo fallback để người dùng tiếp tục dùng `/add`, `/list` bình thường khi AI gián đoạn hoặc chưa cấu hình `GEMINI_API_KEY`.
+- **Chịu lỗi và dự phòng:** Áp dụng timeout 15 giây mỗi lượt HTTP / 30 giây mỗi vòng xử lý, tự retry nhanh với backoff ngắn khi gặp lỗi tạm thời (`503`/`429`/`5xx`), duy trì trạng thái `typing` định kỳ, và tự trả lời thông báo fallback để người dùng tiếp tục dùng `/add`, `/list` bình thường khi AI gián đoạn hoặc chưa cấu hình `GEMINI_API_KEY`.
 - **Kiểm thử cách ly:** Toàn bộ bộ kiểm thử chạy 100% offline với `InteractionClient` giả lập (fake client) và SQLite tạm, không gọi mạng hay API thật.
 
 ## Tự chạy khi đăng nhập Windows
