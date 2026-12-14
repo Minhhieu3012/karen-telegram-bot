@@ -1,0 +1,113 @@
+# Task 01 — Luồng chat của Karen
+
+Ba việc trong hội thoại lấy từ dự án **predictive-lead-prioritization**. Các ngày trong kịch bản dùng giờ Việt Nam.
+
+Gửi `/add <tên việc>` để hẹn việc cho hôm nay hoặc `/add <tên việc> | <YYYY-MM-DD>` để chọn ngày. Gửi `/list` để mở danh sách việc.
+
+## 13/12/2026 — Thêm việc sẽ còn dang dở
+
+**Bạn** gửi `/add Kiểm tra ma trận yêu cầu RFP`.
+
+> **Karen**
+>
+> Mình đã thêm **Kiểm tra ma trận yêu cầu RFP** cho hôm nay, **13/12/2026**.
+
+Hôm đó bạn để việc này mở.
+
+## 14/12/2026 — Thêm việc cho hôm nay
+
+**Bạn** gửi `/add Rà bảng tổng hợp báo cáo Tuần 7`.
+
+> **Karen**
+>
+> Mình đã thêm **Rà bảng tổng hợp báo cáo Tuần 7** cho hôm nay, **14/12/2026**.
+
+**Bạn** gửi `/list`.
+
+> **Karen**
+>
+> **Hôm nay**
+>
+> - Rà bảng tổng hợp báo cáo Tuần 7 · 14/12/2026 · [Xong]
+>
+> **Sắp tới**
+>
+> Chưa có việc.
+>
+> **Còn dang dở**
+>
+> - Kiểm tra ma trận yêu cầu RFP · 13/12/2026 · [Xong]
+
+## 14/12/2026 — Thêm việc cho ngày khác
+
+**Bạn** gửi `/add Đối chiếu bằng chứng Gate G1 | 2026-12-16`.
+
+> **Karen**
+>
+> Mình đã thêm **Đối chiếu bằng chứng Gate G1** cho ngày **16/12/2026**.
+
+**Bạn** gửi `/list`.
+
+> **Karen**
+>
+> **Hôm nay**
+>
+> - Rà bảng tổng hợp báo cáo Tuần 7 · 14/12/2026 · [Xong]
+>
+> **Sắp tới**
+>
+> - Đối chiếu bằng chứng Gate G1 · 16/12/2026 · [Xong]
+>
+> **Còn dang dở**
+>
+> - Kiểm tra ma trận yêu cầu RFP · 13/12/2026 · [Xong]
+
+## 14/12/2026 — Hoàn thành việc còn dang dở
+
+**Bạn** bấm **Xong** ở dòng **Kiểm tra ma trận yêu cầu RFP** trong **Còn dang dở**.
+
+**Karen** báo “Đã hoàn thành **Kiểm tra ma trận yêu cầu RFP**”, rồi cập nhật ngay tin nhắn danh sách đang mở. Dòng việc vừa hoàn thành biến mất.
+
+> **Hôm nay**
+>
+> - Rà bảng tổng hợp báo cáo Tuần 7 · 14/12/2026 · [Xong]
+>
+> **Sắp tới**
+>
+> - Đối chiếu bằng chứng Gate G1 · 16/12/2026 · [Xong]
+>
+> **Còn dang dở**
+>
+> Chưa có việc.
+
+## 16/12/2026 — Mở danh sách khi đến ngày
+
+**Bạn** gửi `/list`.
+
+> **Karen**
+>
+> **Hôm nay**
+>
+> - Đối chiếu bằng chứng Gate G1 · 16/12/2026 · [Xong]
+>
+> **Sắp tới**
+>
+> Chưa có việc.
+>
+> **Còn dang dở**
+>
+> - Rà bảng tổng hợp báo cáo Tuần 7 · 14/12/2026 · [Xong]
+
+## Nhập sai
+
+**Bạn** gửi `/add Đối chiếu bằng chứng Gate G1 | 2026-12-32`.
+
+> **Karen**
+>
+> Ngày `2026-12-32` không hợp lệ. Bạn gửi lại với một ngày có thật theo dạng `YYYY-MM-DD`, ví dụ `2026-12-18`. Mình chưa thêm việc.
+
+**Bạn** gửi `/add`.
+
+> **Karen**
+>
+> Bạn nhập tên việc sau `/add` nhé. Ví dụ `/add Rà bảng tổng hợp báo cáo Tuần 7`. Mình chưa thêm việc.
