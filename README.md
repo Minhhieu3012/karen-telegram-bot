@@ -12,12 +12,14 @@ py -m venv .venv
 if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
 ```
 
-Mở `.env` và điền hai giá trị sau. Biến môi trường đã đặt trong PowerShell được ưu tiên hơn giá trị trong `.env`.
+Mở `.env` và điền thông tin cấu hình. Biến môi trường đã đặt trong PowerShell được ưu tiên hơn giá trị trong `.env`.
 
 | Biến | Giá trị |
 | --- | --- |
-| `KAREN_BOT_TOKEN` | Token của bot riêng do [BotFather](https://t.me/BotFather) cấp. |
-| `KAREN_OWNER_ID` | ID dạng số của tài khoản Telegram dùng để nhắn cho bot. |
+| `KAREN_BOT_TOKEN` | Bắt buộc. Token của bot riêng do [BotFather](https://t.me/BotFather) cấp. |
+| `KAREN_OWNER_ID` | Bắt buộc. ID dạng số của tài khoản Telegram dùng để nhắn cho bot. |
+| `GEMINI_API_KEY` | Tùy chọn. Khóa API để bật hội thoại tự nhiên bằng Gemini API; nếu bỏ trống, bot vẫn chạy các lệnh nhanh `/add`, `/list`. |
+| `KAREN_GEMINI_MODEL` | Tùy chọn. Tên model Gemini sử dụng cho trợ lý AI, mặc định là `gemini-4-hydrogen`. |
 
 `KAREN_OWNER_ID` là mã người gửi `message.from.id` khi tài khoản chủ gửi tin nhắn trong chat riêng với bot. Mã này có thể xem qua `getUpdates` của bot trước khi chạy polling. Giữ token trong `.env` hoặc biến môi trường cục bộ. [Telegram Bot API — getUpdates](https://core.telegram.org/bots/api#getupdates)
 
@@ -27,9 +29,25 @@ Mở `.env` và điền hai giá trị sau. Biến môi trường đã đặt tr
 .\.venv\Scripts\python.exe karen.py
 ```
 
-Mở chat riêng với bot trên Telegram Desktop từ tài khoản có ID đã cấu hình và gửi `/start`. Karen chào và liệt kê các chức năng hiện có (`/add`, `/list`, nút **Xong**). Dùng `Ctrl+C` trong PowerShell để dừng. Mỗi token chỉ nên có một tiến trình polling đang chạy. [aiogram — Long-polling](https://docs.aiogram.dev/en/latest/dispatcher/long_polling.html)
+Mở chat riêng với bot trên Telegram Desktop từ tài khoản có ID đã cấu hình và gửi `/start`. Karen chào và liệt kê các chức năng hiện có (trò chuyện tiếng Việt tự nhiên nếu đã bật `GEMINI_API_KEY`, cùng các lệnh nhanh `/add`, `/list`, nút **Xong** và `/reset`). Dùng `Ctrl+C` trong PowerShell để dừng. Mỗi token chỉ nên có một tiến trình polling đang chạy. [aiogram — Long-polling](https://docs.aiogram.dev/en/latest/dispatcher/long_polling.html)
 
-Karen lưu các việc tại `data/tasks.sqlite3`. Git bỏ qua tệp `.env` và thư mục `data/`.
+Karen lưu các việc và trạng thái hội thoại tại `data/tasks.sqlite3`. Git bỏ qua tệp `.env` và thư mục `data/`.
+
+## Kiến trúc
+
+Mã nguồn được tách thành 3 tầng rõ ràng, dễ kiểm thử độc lập và mở rộng:
+
+- **[karen.py](karen.py)** — Tầng giao tiếp Telegram (`aiogram` v3 long-polling), nạp cấu hình từ `.env`/biến môi trường, lọc chat riêng theo `KAREN_OWNER_ID`, che bí mật trong nhật ký (`SecretRedactingFormatter`), chia nhỏ phản hồi theo giới hạn UTF-16 (`split_telegram_message`), và hỗ trợ chế độ nền `--background`.
+- **[assistant.py](assistant.py)** — Tầng trợ lý AI tích hợp Gemini Interactions API (`google-genai`), tách phụ thuộc qua `InteractionClient` protocol (`GeminiInteractionClient`), chạy vòng lặp gọi công cụ bất đồng bộ (tối đa `MAX_TOOL_ROUNDS = 5` vòng), ép xác nhận xóa 2 bước ở backend (`delete_task`), tự tạo phiên mới khi `previous_interaction_id` hết hạn, và tuần tự hóa lượt chat bằng `asyncio.Lock`.
+- **[tasks.py](tasks.py)** — Tầng lưu trữ SQLite với bảng `STRICT` (`tasks`, `assistant_state`), kiểm tra ràng buộc ngày/tiêu đề ngay ở schema và phân nhóm công việc theo giờ Việt Nam (`Asia/Ho_Chi_Minh`).
+
+### Bảo mật và độ tin cậy
+
+- **Kiểm soát truy cập:** Bộ lọc dispatcher chỉ nhận tin nhắn và callback query từ chat riêng (`ChatType.PRIVATE`) của đúng `KAREN_OWNER_ID`.
+- **Bảo vệ bí mật:** Ẩn cả `KAREN_BOT_TOKEN` (`[TOKEN]`) và `GEMINI_API_KEY` (`[GEMINI_API_KEY]`) khỏi log; không lộ khóa bí mật trong `repr(Settings)`.
+- **Định dạng đầu ra an toàn:** Phản hồi AI xuất dạng văn bản thuần (`parse_mode=None`) và cắt theo từng đoạn tối đa 4096 đơn vị UTF-16 để tránh lỗi định dạng hoặc tràn độ dài tin nhắn Telegram.
+- **Chịu lỗi và dự phòng:** Áp dụng timeout 30 giây cho mỗi lần gọi Gemini API và tự trả lời thông báo fallback để người dùng tiếp tục dùng `/add`, `/list` bình thường khi AI gián đoạn hoặc chưa cấu hình `GEMINI_API_KEY`.
+- **Kiểm thử cách ly:** Toàn bộ bộ kiểm thử chạy 100% offline với `InteractionClient` giả lập (fake client) và SQLite tạm, không gọi mạng hay API thật.
 
 ## Tự chạy khi đăng nhập Windows
 
@@ -101,6 +119,17 @@ Nếu lịch sử báo lỗi trước khi có `data/karen.log`, kiểm tra các 
 
 ## Thử luồng trên Telegram Desktop
 
+### Hội thoại tiếng Việt tự nhiên (khi có `GEMINI_API_KEY`)
+
+1. **Thêm việc với ngày tự nhiên:** Nhắn `"Mai nhắc Boss rà PR"` hoặc `"Thứ Sáu tuần này phải nộp báo cáo thuế"` — Karen tự quy đổi mốc ngày theo giờ Việt Nam (`Asia/Ho_Chi_Minh`) và lưu vào danh sách.
+2. **Xem danh sách:** Nhắn `"Hôm nay Boss có những việc gì?"` — Karen gọi công cụ đọc dữ liệu thật theo các nhóm **Hôm nay**, **Sắp tới**, **Còn dang dở**.
+3. **Hoàn thành việc:** Nhắn `"Xong việc rà PR rồi nhé"` — Karen tra cứu đúng mã `#id` rồi đánh dấu hoàn thành.
+4. **Dời lịch:** Nhắn `"Dời việc nộp báo cáo sang thứ Hai tuần sau"` — Karen cập nhật hạn mới và xác nhận lại ngày.
+5. **Xóa việc 2 bước có xác nhận:** Nhắn `"Xóa việc nộp báo cáo"` — ở lượt đầu tiên backend luôn trả về trạng thái chờ xác nhận, Karen nêu rõ mã `#id`, tên việc, ngày hạn để hỏi lại; chỉ khi bạn nhắn xác nhận ở lượt kế tiếp (ví dụ `"Ừ, xóa đi"`) thì việc mới bị xóa khỏi cơ sở dữ liệu.
+6. **Làm mới cuộc trò chuyện:** Gửi `/reset` để xóa ngữ cảnh hội thoại hiện tại (`last_interaction_id`) cùng mọi yêu cầu xác nhận xóa đang chờ và bắt đầu phiên trò chuyện mới.
+
+### Lệnh nhanh (luôn hoạt động kể cả khi bỏ trống `GEMINI_API_KEY`)
+
 1. Gửi `/add Rà PR` để thêm việc cho hôm nay theo giờ Việt Nam. Gửi `/add Chốt báo cáo | YYYY-MM-DD`, thay `YYYY-MM-DD` bằng một ngày trong tương lai.
 2. Gửi `/list`. **Rà PR** nằm trong **Hôm nay**, **Chốt báo cáo** nằm trong **Sắp tới**. Việc đến hạn trước hôm nay và còn mở nằm trong **Còn dang dở**. Nếu có nhiều việc, dùng **Trang trước** hoặc **Trang sau** để xem tiếp.
 3. Bấm nút **Xong** có cùng mã `#` với dòng **Rà PR**. Karen xác nhận và cập nhật tin nhắn danh sách đang mở. Hai việc cùng tên có mã riêng. Nếu bấm lại từ một danh sách cũ, Karen báo việc đã xong.
@@ -113,4 +142,4 @@ Nếu lịch sử báo lỗi trước khi có `data/karen.log`, kiểm tra các 
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Bộ kiểm thử gửi cập nhật Telegram mẫu qua dispatcher và dùng SQLite trong một thư mục tạm. Các ca kiểm thử bao gồm chuyển ngày theo giờ Việt Nam, dữ liệu nhập sai, hoàn thành lặp lại, việc trùng tên, mở lại cơ sở dữ liệu và quyền truy cập. Chạy kiểm thử được khi chưa cấu hình `.env`.
+Bộ kiểm thử gồm 34 ca chạy 100% offline (không cần `.env`, không cần `GEMINI_API_KEY` hay kết nối mạng), sử dụng SQLite trong thư mục tạm và fake `InteractionClient` qua dispatcher của `aiogram`. Các ca kiểm thử bao quát lưu trữ SQLite và chuyển ngày theo giờ Việt Nam (`tests/test_tasks.py`), trợ lý AI và xác nhận xóa 2 bước (`tests/test_assistant.py`), định tuyến lệnh/hội thoại và phân quyền trên Telegram (`tests/test_karen.py`), cùng cơ chế chạy nền và che bí mật trong log (`tests/test_background.py`).
