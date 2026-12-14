@@ -1,3 +1,4 @@
 aiogram>=3.26,<4
+google-genai>=3.8.0
 python-dotenv>=1.1,<2
 tzdata>=2025.2
