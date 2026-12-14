@@ -1,0 +1,213 @@
+import os
+import html
+import re
+import sqlite3
+import unittest
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
+
+from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
+from aiogram.types import Update
+
+
+OWNER_ID = 123456
+TOKEN = "999999:fake-token-for-local-tests"
+
+
+class TelegramTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.database = Path(self.temp.name) / "tasks.sqlite3"
+        self.now = datetime(2026, 12, 14, 8, tzinfo=timezone.utc)
+        self.connect_dispatcher()
+
+    def connect_dispatcher(self):
+        from karen import create_dispatcher
+        from tasks import TaskStore
+
+        self.dispatcher = create_dispatcher(OWNER_ID, TaskStore(self.database), now=lambda: self.now)
+        self.api = AsyncMock()
+        self.bot = Bot(TOKEN, session=self.api)
+
+    def incoming_message(self, user_id, chat_id, chat_type, text, message_id=1):
+        return {
+            "message_id": message_id,
+            "date": int(self.now.timestamp()),
+            "chat": {"id": chat_id, "type": chat_type},
+            "from": {"id": user_id, "is_bot": False, "first_name": "Tester"},
+            "text": text,
+        }
+
+    async def feed(self, payload, *, unchanged_edit=False):
+        self.api.reset_mock()
+
+        async def respond(bot, method, **kwargs):
+            if isinstance(method, AnswerCallbackQuery):
+                return True
+            if unchanged_edit and isinstance(method, EditMessageText):
+                raise TelegramBadRequest(method=method, message="Bad Request: message is not modified")
+            response = self.incoming_message(bot.id, method.chat_id, "private", method.text)
+            response["from"].update(is_bot=True, first_name="Karen")
+            return Update.model_validate({"update_id": 1, "message": response}).message
+
+        self.api.side_effect = respond
+        update = Update.model_validate({"update_id": 1, **payload})
+        await self.dispatcher.feed_update(self.bot, update)
+        return [call.args[1] for call in self.api.await_args_list]
+
+    async def command(self, text, user_id=OWNER_ID, chat_id=OWNER_ID, chat_type="private"):
+        return await self.feed({"message": self.incoming_message(user_id, chat_id, chat_type, text)})
+
+    async def click(self, data, user_id=OWNER_ID, chat_id=OWNER_ID, chat_type="private", **kwargs):
+        message = self.incoming_message(self.bot.id, chat_id, chat_type, "Danh sách", message_id=50)
+        message["from"].update(is_bot=True, first_name="Karen")
+        return await self.feed({"callback_query": {
+            "id": "test-query",
+            "chat_instance": "test-chat",
+            "from": {"id": user_id, "is_bot": False, "first_name": "Tester"},
+            "message": message,
+            "data": data,
+        }}, **kwargs)
+
+    def stored_tasks(self):
+        with closing(sqlite3.connect(self.database)) as db:
+            return db.execute("SELECT id, title, due_date, is_done FROM tasks ORDER BY id").fetchall()
+
+    async def test_start_replies_in_the_owners_private_chat(self):
+        requests = await self.command("/start")
+        self.assertEqual(len(requests), 1)
+        self.assertIsInstance(requests[0], SendMessage)
+        self.assertEqual(requests[0].chat_id, OWNER_ID)
+        self.assertIn("Karen", requests[0].text)
+
+    async def test_start_ignores_other_users_and_group_chats(self):
+        for user_id, chat_id, chat_type in (
+            (OWNER_ID + 1, OWNER_ID + 1, "private"),
+            (OWNER_ID, -10001, "supergroup"),
+        ):
+            with self.subTest(user_id=user_id, chat_type=chat_type):
+                self.assertEqual(await self.command("/start", user_id, chat_id, chat_type), [])
+
+    async def test_list_regroups_the_task_01_items_at_vietnam_midnight(self):
+        reply, = await self.command("/add   Rà bảng tổng hợp báo cáo Tuần 7  ")
+        self.assertIn("14/12/2026", reply.text)
+        await self.command("/add Đối chiếu bằng chứng Gate G1 | 2026-12-16")
+        await self.command("/add Kiểm tra ma trận yêu cầu RFP | 2026-12-13")
+
+        listing, = await self.command("/list")
+        self.assertRegex(listing.text, re.compile(
+            r"Hôm nay.*Rà bảng tổng hợp báo cáo Tuần 7.*Sắp tới.*Đối chiếu bằng chứng Gate G1"
+            r".*Còn dang dở.*Kiểm tra ma trận yêu cầu RFP", re.S,
+        ))
+
+        self.now = datetime(2026, 12, 15, 16, 59, 59, tzinfo=timezone.utc)
+        just_before, = await self.command("/list")
+        self.assertRegex(just_before.text, re.compile(r"Sắp tới.*Gate G1.*Còn dang dở", re.S))
+        self.now = datetime(2026, 12, 15, 17, tzinfo=timezone.utc)
+        at_midnight, = await self.command("/list")
+        self.assertRegex(at_midnight.text, re.compile(r"Hôm nay.*Gate G1.*Sắp tới.*Chưa có việc", re.S))
+        self.assertRegex(at_midnight.text, re.compile(r"Còn dang dở.*Rà bảng tổng hợp.*Kiểm tra|"
+                                                      r"Còn dang dở.*Kiểm tra.*Rà bảng tổng hợp", re.S))
+        self.assertEqual(at_midnight.text.count("Đối chiếu bằng chứng Gate G1"), 1)
+
+    async def test_invalid_add_requests_create_no_records(self):
+        cases = (
+            ("/add", "tên việc"),
+            ("/add \u2003 | 2026-12-16", "tên việc"),
+            ("/add Rà PR |", "YYYY-MM-DD"),
+            ("/add Rà PR | 2026-12-32", "không hợp lệ"),
+            ("/add Rà PR | 2026-02-29", "không hợp lệ"),
+            ("/add Rà PR | 2026-2-03", "YYYY-MM-DD"),
+            ("/add Rà PR | 20261215", "YYYY-MM-DD"),
+        )
+        for command, response in cases:
+            with self.subTest(command=command):
+                reply, = await self.command(command)
+                self.assertIn(response, reply.text)
+        self.assertEqual(self.stored_tasks(), [])
+
+    async def test_done_edits_the_same_message_and_preserves_the_other_duplicate_after_restart(self):
+        for _ in range(2):
+            await self.command("/add Rà PR")
+        listing, = await self.command("/list")
+        buttons = [row[0].callback_data for row in listing.reply_markup.inline_keyboard]
+        self.assertEqual(buttons, ["done:1", "done:2"])
+
+        answer, edit = await self.click(buttons[0])
+        self.assertIn("hoàn thành", answer.text)
+        self.assertIsInstance(edit, EditMessageText)
+        self.assertEqual(edit.message_id, 50)
+        self.assertEqual(edit.text.count("Rà PR"), 1)
+        self.assertEqual(edit.reply_markup.inline_keyboard[0][0].callback_data, "done:2")
+
+        repeat, _ = await self.click(buttons[0], unchanged_edit=True)
+        self.assertIn("đã xong", repeat.text)
+        self.connect_dispatcher()
+        restarted, = await self.command("/list")
+        self.assertEqual(restarted.text, edit.text)
+        self.assertEqual(self.stored_tasks(), [
+            (1, "Rà PR", "2026-12-14", 1),
+            (2, "Rà PR", "2026-12-14", 0),
+        ])
+
+    async def test_other_users_and_groups_cannot_read_add_or_complete_tasks(self):
+        await self.command("/add Rà PR")
+        for user, chat, kind in (
+            (OWNER_ID + 1, OWNER_ID + 1, "private"),
+            (OWNER_ID + 1, OWNER_ID, "private"),
+            (OWNER_ID, -10001, "supergroup"),
+        ):
+            with self.subTest(user=user, chat=chat):
+                self.assertEqual(await self.command("/list", user, chat, kind), [])
+                self.assertEqual(await self.command("/add Thêm trái quyền", user, chat, kind), [])
+                self.assertEqual(await self.click("done:1", user, chat, kind), [])
+        self.assertEqual(self.stored_tasks(), [(1, "Rà PR", "2026-12-14", 0)])
+
+    async def test_list_pages_keep_long_unicode_titles_within_telegram_message_limits(self):
+        long_title = "<Rà & kiểm>" + "🌱" * 1700
+        reply, = await self.command("/add " + long_title)
+        self.assertLessEqual(len(html.unescape(re.sub(r"<[^>]+>", "", reply.text)).encode("utf-16-le")) // 2, 4096)
+        for number in range(2, 12):
+            await self.command(f"/add {number} {long_title}")
+
+        first, = await self.command("/list")
+        self.assertIn("&lt;Rà &amp; kiểm&gt;", first.text)
+        plain_text = html.unescape(re.sub(r"<[^>]+>", "", first.text))
+        self.assertLessEqual(len(plain_text.encode("utf-16-le")) // 2, 4096)
+        next_page = first.reply_markup.inline_keyboard[-1][-1].callback_data
+        self.assertTrue(next_page.startswith("page:"))
+        _, second = await self.click(next_page)
+        self.assertIsInstance(second, EditMessageText)
+        self.assertEqual(second.reply_markup.inline_keyboard[0][0].callback_data, "done:11")
+
+
+class SettingsTests(unittest.TestCase):
+    def test_settings_load_the_token_and_numeric_owner_id(self):
+        from karen import Settings
+
+        with patch.dict(os.environ, {"KAREN_BOT_TOKEN": TOKEN, "KAREN_OWNER_ID": str(OWNER_ID)}, clear=True):
+            settings = Settings.from_env()
+
+        self.assertEqual(settings.token, TOKEN)
+        self.assertEqual(settings.owner_id, OWNER_ID)
+        self.assertNotIn(TOKEN, repr(settings))
+
+    def test_configuration_errors_identify_the_variable_without_exposing_token(self):
+        from karen import Settings
+
+        for environment, missing in (
+            ({"KAREN_OWNER_ID": str(OWNER_ID)}, "KAREN_BOT_TOKEN"),
+            ({"KAREN_BOT_TOKEN": TOKEN, "KAREN_OWNER_ID": "@someone"}, "KAREN_OWNER_ID"),
+            ({"KAREN_BOT_TOKEN": TOKEN, "KAREN_OWNER_ID": "0"}, "KAREN_OWNER_ID"),
+        ):
+            with self.subTest(variable=missing):
+                with patch.dict(os.environ, environment, clear=True):
+                    with self.assertRaisesRegex(ValueError, missing) as error:
+                        Settings.from_env()
+                self.assertNotIn(TOKEN, str(error.exception))
