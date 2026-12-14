@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
+from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendChatAction, SendMessage
 from aiogram.types import Update
 
 
@@ -27,11 +27,15 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.now = datetime(2026, 12, 14, 8, tzinfo=timezone.utc)
         self.connect_dispatcher()
 
-    def connect_dispatcher(self):
+    def connect_dispatcher(self, *, assistant=None):
         from karen import create_dispatcher
         from tasks import TaskStore
 
-        self.dispatcher = create_dispatcher(OWNER_ID, TaskStore(self.database), now=lambda: self.now)
+        self.store = TaskStore(self.database)
+        kwargs = {"now": lambda: self.now}
+        if assistant is not None:
+            kwargs["assistant"] = assistant
+        self.dispatcher = create_dispatcher(OWNER_ID, self.store, **kwargs)
         self.api = AsyncMock()
         self.bot = Bot(TOKEN, session=self.api)
 
@@ -48,7 +52,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.api.reset_mock()
 
         async def respond(bot, method, **kwargs):
-            if isinstance(method, AnswerCallbackQuery):
+            if isinstance(method, (AnswerCallbackQuery, SendChatAction)):
                 return True
             if unchanged_edit and isinstance(method, EditMessageText):
                 raise TelegramBadRequest(method=method, message="Bad Request: message is not modified")
@@ -86,8 +90,120 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[0].chat_id, OWNER_ID)
         self.assertEqual(requests[0].parse_mode, "HTML")
         self.assertTrue(requests[0].text.startswith("Chào Boss, em là Karen."))
-        for expected in ("/add", "YYYY-MM-DD", "/list", "Hôm nay", "Sắp tới", "Còn dang dở", "Xong"):
+        for expected in ("/add", "YYYY-MM-DD", "/list", "Hôm nay", "Sắp tới", "Còn dang dở", "Xong", "/reset"):
             self.assertIn(expected, requests[0].text)
+        self.assertIn("GEMINI_API_KEY", requests[0].text)
+
+        fake_assistant = AsyncMock()
+        self.connect_dispatcher(assistant=fake_assistant)
+        ai_requests = await self.command("/start")
+        self.assertEqual(len(ai_requests), 1)
+        self.assertIsInstance(ai_requests[0], SendMessage)
+        self.assertEqual(ai_requests[0].parse_mode, "HTML")
+        self.assertTrue(ai_requests[0].text.startswith("Chào Boss, em là Karen."))
+        for expected in ("/add", "YYYY-MM-DD", "/list", "Hôm nay", "Sắp tới", "Còn dang dở", "Xong", "/reset"):
+            self.assertIn(expected, ai_requests[0].text)
+        self.assertNotIn("GEMINI_API_KEY", ai_requests[0].text)
+        self.assertIn("tự nhiên", ai_requests[0].text)
+        fake_assistant.reply.assert_not_awaited()
+
+    async def test_chat_sends_plain_text_and_splits_long_unicode_replies(self):
+        long_reply = "<tag> & text\n" + ("🌱" * 2100) + "\nKết thúc <ok> & xong."
+        fake_assistant = AsyncMock()
+        fake_assistant.reply.return_value = long_reply
+        self.connect_dispatcher(assistant=fake_assistant)
+
+        requests = await self.command("Hôm nay có gì cần làm không Karen?")
+
+        fake_assistant.reply.assert_awaited_once_with("Hôm nay có gì cần làm không Karen?")
+        self.assertGreaterEqual(len(requests), 3)
+        self.assertIsInstance(requests[0], SendChatAction)
+        self.assertEqual(requests[0].chat_id, OWNER_ID)
+        self.assertEqual(requests[0].action, "typing")
+
+        sent_messages = requests[1:]
+        self.assertTrue(all(isinstance(req, SendMessage) for req in sent_messages))
+        for msg in sent_messages:
+            self.assertEqual(msg.chat_id, OWNER_ID)
+            self.assertIsNone(msg.parse_mode)
+            self.assertTrue(msg.text)
+            self.assertLessEqual(len(msg.text.encode("utf-16-le")) // 2, 4096)
+
+        reassembled = "".join(msg.text for msg in sent_messages)
+        self.assertEqual(reassembled, long_reply)
+        self.assertIn("<tag> & text", sent_messages[0].text)
+
+    async def test_reset_clears_conversation_state_and_replies_as_karen(self):
+        from assistant import STATE_LAST_INTERACTION_ID, STATE_PENDING_DELETES
+
+        self.store.set_state(STATE_LAST_INTERACTION_ID, "interaction-123")
+        self.store.set_state(STATE_PENDING_DELETES, '{"1": 1}')
+
+        fake_assistant = AsyncMock()
+
+        async def do_reset():
+            self.store.delete_state(STATE_LAST_INTERACTION_ID)
+            self.store.delete_state(STATE_PENDING_DELETES)
+
+        fake_assistant.reset.side_effect = do_reset
+        self.connect_dispatcher(assistant=fake_assistant)
+
+        reply, = await self.command("/reset")
+        fake_assistant.reset.assert_awaited_once_with()
+        self.assertIsInstance(reply, SendMessage)
+        self.assertIn("Boss", reply.text)
+        self.assertIsNone(self.store.get_state(STATE_LAST_INTERACTION_ID))
+        self.assertIsNone(self.store.get_state(STATE_PENDING_DELETES))
+
+        # Also verify fallback when assistant is None
+        self.store.set_state(STATE_LAST_INTERACTION_ID, "interaction-456")
+        self.store.set_state(STATE_PENDING_DELETES, '{"2": 3}')
+        self.connect_dispatcher(assistant=None)
+        fallback_reply, = await self.command("/reset")
+        self.assertIn("Boss", fallback_reply.text)
+        self.assertIsNone(self.store.get_state(STATE_LAST_INTERACTION_ID))
+        self.assertIsNone(self.store.get_state(STATE_PENDING_DELETES))
+
+    async def test_unknown_slash_command_guides_owner_without_calling_assistant(self):
+        fake_assistant = AsyncMock()
+        self.connect_dispatcher(assistant=fake_assistant)
+
+        reply, = await self.command("/unknown")
+        self.assertIsInstance(reply, SendMessage)
+        self.assertIn("/start", reply.text)
+        self.assertIn("Boss", reply.text)
+        fake_assistant.reply.assert_not_awaited()
+
+    async def test_free_text_without_gemini_key_guides_owner_while_commands_still_work(self):
+        self.connect_dispatcher(assistant=None)
+
+        reply, = await self.command("Karen ơi, hôm nay có việc gì?")
+        self.assertIsInstance(reply, SendMessage)
+        self.assertIn("GEMINI_API_KEY", reply.text)
+        self.assertIn("/add", reply.text)
+        self.assertIn("/list", reply.text)
+
+        added, = await self.command("/add Kiểm tra log | 2026-12-16")
+        self.assertIn("Kiểm tra log", added.text)
+        listing, = await self.command("/list")
+        self.assertIn("Kiểm tra log", listing.text)
+
+    async def test_other_users_and_groups_cannot_trigger_ai_chat_or_reset(self):
+        fake_assistant = AsyncMock()
+        self.connect_dispatcher(assistant=fake_assistant)
+
+        for user_id, chat_id, chat_type in (
+            (OWNER_ID + 1, OWNER_ID + 1, "private"),
+            (OWNER_ID + 1, OWNER_ID, "private"),
+            (OWNER_ID, -10001, "supergroup"),
+        ):
+            with self.subTest(user_id=user_id, chat_id=chat_id, chat_type=chat_type):
+                self.assertEqual(await self.command("Xin chào Karen", user_id, chat_id, chat_type), [])
+                self.assertEqual(await self.command("/reset", user_id, chat_id, chat_type), [])
+                self.assertEqual(await self.command("/unknown", user_id, chat_id, chat_type), [])
+
+        fake_assistant.reply.assert_not_awaited()
+        fake_assistant.reset.assert_not_awaited()
 
     async def test_start_ignores_other_users_and_group_chats(self):
         for user_id, chat_id, chat_type in (
@@ -203,7 +319,45 @@ class SettingsTests(unittest.TestCase):
 
         self.assertEqual(settings.token, TOKEN)
         self.assertEqual(settings.owner_id, OWNER_ID)
+        self.assertIsNone(settings.gemini_api_key)
+        self.assertEqual(settings.gemini_model, "gemini-4-hydrogen")
         self.assertNotIn(TOKEN, repr(settings))
+
+    def test_settings_load_optional_gemini_key_and_model_without_exposing_secrets(self):
+        from karen import Settings
+
+        api_key = "AIzaSy-fake-gemini-key-for-tests"
+        with patch.dict(
+            os.environ,
+            {
+                "KAREN_BOT_TOKEN": TOKEN,
+                "KAREN_OWNER_ID": str(OWNER_ID),
+                "GEMINI_API_KEY": f"  {api_key}  ",
+                "KAREN_GEMINI_MODEL": " gemini-3.5-flash-lite ",
+            },
+            clear=True,
+        ):
+            settings = Settings.from_env()
+
+        self.assertEqual(settings.gemini_api_key, api_key)
+        self.assertEqual(settings.gemini_model, "gemini-3.5-flash-lite")
+        self.assertNotIn(TOKEN, repr(settings))
+        self.assertNotIn(api_key, repr(settings))
+
+        with patch.dict(
+            os.environ,
+            {
+                "KAREN_BOT_TOKEN": TOKEN,
+                "KAREN_OWNER_ID": str(OWNER_ID),
+                "GEMINI_API_KEY": "   ",
+                "KAREN_GEMINI_MODEL": "   ",
+            },
+            clear=True,
+        ):
+            blank_settings = Settings.from_env()
+
+        self.assertIsNone(blank_settings.gemini_api_key)
+        self.assertEqual(blank_settings.gemini_model, "gemini-4-hydrogen")
 
     def test_configuration_errors_identify_the_variable_without_exposing_token(self):
         from karen import Settings

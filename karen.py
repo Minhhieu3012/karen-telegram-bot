@@ -3,7 +3,7 @@ import asyncio
 import logging
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from html import escape
@@ -12,13 +12,20 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher, F
-from aiogram.enums import ChatType, ParseMode
+from aiogram.enums import ChatAction, ChatType, ParseMode
 from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError, TelegramUnauthorizedError
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from aiogram.utils.token import TokenValidationError
 from dotenv import load_dotenv
 
+from assistant import (
+    DEFAULT_GEMINI_MODEL,
+    GeminiInteractionClient,
+    KarenAssistant,
+    STATE_LAST_INTERACTION_ID,
+    STATE_PENDING_DELETES,
+)
 from tasks import Task, TaskStore, parse_add
 
 
@@ -26,34 +33,49 @@ BASE_DIR = Path(__file__).resolve().parent
 VIETNAM = ZoneInfo("Asia/Ho_Chi_Minh")
 TASKS_PER_PAGE = 10
 LOGGER = logging.getLogger("karen")
-START_MESSAGE = (
-    "Chào Boss, em là Karen. Em sẵn sàng quản lý công việc cho Boss.\n\n"
-    "<b>Hiện tại em có thể giúp Boss:</b>\n"
-    "• <code>/add &lt;tên việc&gt;</code> — Thêm việc cho hôm nay\n"
-    "• <code>/add &lt;tên việc&gt; | YYYY-MM-DD</code> — Thêm việc kèm hạn cụ thể\n"
-    "• /list — Xem danh sách việc đang mở (Hôm nay, Sắp tới, Còn dang dở)\n"
-    "• Bấm nút <b>Xong</b> trong danh sách để đánh dấu hoàn thành ngay\n\n"
-    "Ví dụ: <code>/add Rà PR</code> hoặc <code>/add Chốt báo cáo | 2026-12-20</code>"
-)
 
 
-class TokenRedactingFormatter(logging.Formatter):
-    def __init__(self, token: str) -> None:
+class SecretRedactingFormatter(logging.Formatter):
+    def __init__(self, secrets: str | Iterable[tuple[str, str] | str] = ()) -> None:
         super().__init__("%(asctime)s %(levelname)s %(message)s")
-        self.token = token
+        items: Iterable[tuple[str, str] | str] = [(secrets, "[SECRET]")] if isinstance(secrets, str) else secrets
+        pairs: list[tuple[str, str]] = []
+        for item in items:
+            if isinstance(item, tuple):
+                secret, placeholder = item
+            else:
+                secret, placeholder = item, "[SECRET]"
+            if secret:
+                pairs.append((secret, placeholder))
+        pairs.sort(key=lambda pair: len(pair[0]), reverse=True)
+        self.secrets = tuple(pairs)
 
     def format(self, record: logging.LogRecord) -> str:
         message = super().format(record)
-        return message.replace(self.token, "[TOKEN]") if self.token else message
+        for secret, placeholder in self.secrets:
+            message = message.replace(secret, placeholder)
+        return message
 
 
-def make_log_handler(log_file: Path | None, token: str) -> logging.Handler:
+class TokenRedactingFormatter(SecretRedactingFormatter):
+    def __init__(self, token: str) -> None:
+        super().__init__([(token, "[TOKEN]")] if token else ())
+        self.token = token
+
+
+def make_log_handler(
+    log_file: Path | None,
+    secrets: str | Iterable[tuple[str, str] | str] = (),
+) -> logging.Handler:
     if log_file is None:
-        handler = logging.StreamHandler()
+        handler: logging.Handler = logging.StreamHandler()
     else:
         log_file.parent.mkdir(parents=True, exist_ok=True)
         handler = RotatingFileHandler(log_file, maxBytes=1_000_000, backupCount=2, encoding="utf-8")
-    handler.setFormatter(TokenRedactingFormatter(token))
+    formatter: logging.Formatter = (
+        TokenRedactingFormatter(secrets) if isinstance(secrets, str) else SecretRedactingFormatter(secrets)
+    )
+    handler.setFormatter(formatter)
     return handler
 
 
@@ -61,6 +83,8 @@ def make_log_handler(log_file: Path | None, token: str) -> logging.Handler:
 class Settings:
     token: str = field(repr=False)
     owner_id: int
+    gemini_api_key: str | None = field(default=None, repr=False)
+    gemini_model: str = DEFAULT_GEMINI_MODEL
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -72,7 +96,14 @@ class Settings:
         if not re.fullmatch(r"[1-9][0-9]{0,15}", owner_id):
             raise ValueError("KAREN_OWNER_ID phải là ID tài khoản Telegram dạng số dương.")
 
-        return cls(token=token, owner_id=int(owner_id))
+        gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip() or None
+        gemini_model = os.environ.get("KAREN_GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
+        return cls(
+            token=token,
+            owner_id=int(owner_id),
+            gemini_api_key=gemini_api_key,
+            gemini_model=gemini_model,
+        )
 
 
 def format_date(day: date) -> str:
@@ -84,6 +115,71 @@ def shorten(text: str, limit: int) -> str:
     if len(encoded) <= limit * 2:
         return text
     return encoded[: (limit - 1) * 2].decode("utf-16-le", errors="ignore") + "…"
+
+
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def split_telegram_message(text: str, limit: int = 4096) -> list[str]:
+    if limit < 2:
+        raise ValueError("limit phải lớn hơn hoặc bằng 2 đơn vị UTF-16.")
+    if not text:
+        return []
+    if _utf16_len(text) <= limit:
+        return [text]
+
+    chunks: list[str] = []
+    start = 0
+    length = len(text)
+    while start < length:
+        units = 0
+        end = start
+        last_newline = -1
+        while end < length:
+            char_units = 2 if ord(text[end]) > 0xFFFF else 1
+            if units + char_units > limit:
+                break
+            units += char_units
+            if text[end] == "\n":
+                last_newline = end + 1
+            end += 1
+
+        if end < length and last_newline > start and text[start:last_newline].strip():
+            cut = last_newline
+        else:
+            cut = end
+
+        chunks.append(text[start:cut])
+        start = cut
+    return chunks
+
+
+def render_start(ai_enabled: bool) -> str:
+    lines = [
+        "Chào Boss, em là Karen. Em sẵn sàng quản lý công việc cho Boss.",
+        "",
+    ]
+    if ai_enabled:
+        lines.extend([
+            "<b>Trò chuyện tự nhiên với em:</b>",
+            "Boss có thể nhắn tiếng Việt tự nhiên để thêm việc, xem việc, đánh dấu xong, dời lịch, hoặc xóa việc (em sẽ luôn hỏi xác nhận trước khi xóa).",
+            "",
+        ])
+    lines.extend([
+        "<b>Các lệnh nhanh luôn sẵn sàng:</b>",
+        "• <code>/add &lt;tên việc&gt;</code> — Thêm việc cho hôm nay",
+        "• <code>/add &lt;tên việc&gt; | YYYY-MM-DD</code> — Thêm việc kèm hạn cụ thể",
+        "• <code>/list</code> — Xem danh sách việc đang mở (Hôm nay, Sắp tới, Còn dang dở)",
+        "• Bấm nút <b>Xong</b> trong danh sách để đánh dấu hoàn thành ngay",
+        "• <code>/reset</code> — Bắt đầu cuộc trò chuyện mới với em",
+    ])
+    if not ai_enabled:
+        lines.extend([
+            "",
+            "<i>Mẹo: Thêm <code>GEMINI_API_KEY</code> vào tệp <code>.env</code> để bật chế độ trò chuyện AI tự nhiên.</i>",
+        ])
+    return "\n".join(lines)
 
 
 def render_list(groups: dict[str, list[Task]], page: int = 0) -> tuple[str, InlineKeyboardMarkup | None]:
@@ -124,6 +220,7 @@ def create_dispatcher(
     owner_id: int,
     store: TaskStore,
     *,
+    assistant: KarenAssistant | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
 ) -> Dispatcher:
     dispatcher = Dispatcher(disable_fsm=True)
@@ -143,7 +240,7 @@ def create_dispatcher(
 
     @dispatcher.message(CommandStart())
     async def start(message: Message) -> None:
-        await message.answer(START_MESSAGE, parse_mode=ParseMode.HTML)
+        await message.answer(render_start(ai_enabled=assistant is not None), parse_mode=ParseMode.HTML)
 
     @dispatcher.message(Command("add"))
     async def add_task(message: Message, command: CommandObject) -> None:
@@ -168,6 +265,38 @@ def create_dispatcher(
     async def list_tasks(message: Message) -> None:
         text, keyboard = render_list(store.list_open(vietnam_day()))
         await message.answer(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
+
+    @dispatcher.message(Command("reset"))
+    async def reset_chat(message: Message) -> None:
+        if assistant is not None:
+            await assistant.reset()
+        else:
+            store.delete_state(STATE_LAST_INTERACTION_ID)
+            store.delete_state(STATE_PENDING_DELETES)
+        await message.answer("Đã làm mới cuộc trò chuyện rồi, Boss. Em sẵn sàng nghe lệnh mới.")
+
+    @dispatcher.message(F.text.startswith("/"))
+    async def unknown_command(message: Message) -> None:
+        await message.answer(
+            "Boss ơi, em chưa hỗ trợ lệnh này. Boss có thể nhắn tiếng Việt tự nhiên cho em hoặc gõ /start để xem hướng dẫn nhé."
+        )
+
+    @dispatcher.message(F.text & ~F.text.startswith("/"))
+    async def chat(message: Message) -> None:
+        if not message.text:
+            return
+        if assistant is None:
+            await message.answer(
+                "Boss ơi, em chưa được cấu hình GEMINI_API_KEY trong tệp .env nên chưa thể trò chuyện AI tự nhiên. "
+                "Boss vẫn có thể dùng nhanh /add và /list ngay bây giờ nhé."
+            )
+            return
+
+        if message.bot is not None:
+            await message.bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+        reply = await assistant.reply(message.text)
+        for chunk in split_telegram_message(reply):
+            await message.answer(chunk, parse_mode=None)
 
     @dispatcher.callback_query(F.data.regexp(r"(?:done|page):[0-9]{1,19}\Z"))
     async def list_action(callback: CallbackQuery) -> None:
@@ -214,13 +343,26 @@ async def wait_for_telegram(bot: Bot) -> None:
 
 
 async def run(settings: Settings, *, background: bool = False) -> None:
-    async with Bot(settings.token) as bot:
-        database = BASE_DIR / "data" / "tasks.sqlite3"
-        dispatcher = create_dispatcher(settings.owner_id, TaskStore(database))
-        LOGGER.info("Đang dùng SQLite tại %s", database)
-        if background:
-            await wait_for_telegram(bot)
-        await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
+    database = BASE_DIR / "data" / "tasks.sqlite3"
+    store = TaskStore(database)
+    assistant: KarenAssistant | None = None
+    if settings.gemini_api_key:
+        client = GeminiInteractionClient(api_key=settings.gemini_api_key)
+        assistant = KarenAssistant(store, client, model=settings.gemini_model)
+        LOGGER.info("Đã bật trợ lý AI Karen với model %s", settings.gemini_model)
+    else:
+        LOGGER.info("Chưa đặt GEMINI_API_KEY; Karen chạy ở chế độ lệnh nhanh.")
+
+    try:
+        async with Bot(settings.token) as bot:
+            dispatcher = create_dispatcher(settings.owner_id, store, assistant=assistant)
+            LOGGER.info("Đang dùng SQLite tại %s", database)
+            if background:
+                await wait_for_telegram(bot)
+            await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
+    finally:
+        if assistant is not None:
+            await assistant.aclose()
 
 
 def main() -> int:
@@ -229,8 +371,12 @@ def main() -> int:
     args = parser.parse_args()
     load_dotenv(BASE_DIR / ".env", encoding="utf-8-sig")
     token = os.environ.get("KAREN_BOT_TOKEN", "").strip()
+    gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     log_file = BASE_DIR / "data" / "karen.log" if args.background else None
-    logging.basicConfig(level=logging.INFO, handlers=[make_log_handler(log_file, token)])
+    logging.basicConfig(
+        level=logging.INFO,
+        handlers=[make_log_handler(log_file, [(token, "[TOKEN]"), (gemini_api_key, "[GEMINI_API_KEY]")])],
+    )
     try:
         settings = Settings.from_env()
     except ValueError as exc:
