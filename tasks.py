@@ -28,7 +28,7 @@ def parse_add(arguments: str | None, today: date) -> tuple[str, date]:
     title, separator, date_text = (arguments or "").partition("|")
     title = title.strip()
     if not title:
-        raise ValueError("Bạn nhập tên việc sau /add nhé. Ví dụ /add Rà PR. Mình chưa thêm việc.")
+        raise ValueError("Boss ơi, nhập tên việc sau /add giúp em nhé. Ví dụ: /add Rà PR. Em chưa thêm việc.")
     if not separator:
         return title, today
 
@@ -39,7 +39,7 @@ def parse_add(arguments: str | None, today: date) -> tuple[str, date]:
         except ValueError:
             pass
 
-    raise ValueError("Ngày không hợp lệ. Bạn gửi lại với một ngày có thật theo dạng YYYY-MM-DD. Mình chưa thêm việc.")
+    raise ValueError("Boss ơi, ngày này không hợp lệ. Boss nhập lại theo dạng YYYY-MM-DD nhé. Em chưa thêm việc.")
 
 
 @dataclass(frozen=True)

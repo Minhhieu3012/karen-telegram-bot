@@ -26,6 +26,15 @@ BASE_DIR = Path(__file__).resolve().parent
 VIETNAM = ZoneInfo("Asia/Ho_Chi_Minh")
 TASKS_PER_PAGE = 10
 LOGGER = logging.getLogger("karen")
+START_MESSAGE = (
+    "Chào Boss, em là Karen. Em sẵn sàng quản lý công việc cho Boss.\n\n"
+    "<b>Hiện tại em có thể giúp Boss:</b>\n"
+    "• <code>/add &lt;tên việc&gt;</code> — Thêm việc cho hôm nay\n"
+    "• <code>/add &lt;tên việc&gt; | YYYY-MM-DD</code> — Thêm việc kèm hạn cụ thể\n"
+    "• /list — Xem danh sách việc đang mở (Hôm nay, Sắp tới, Còn dang dở)\n"
+    "• Bấm nút <b>Xong</b> trong danh sách để đánh dấu hoàn thành ngay\n\n"
+    "Ví dụ: <code>/add Rà PR</code> hoặc <code>/add Chốt báo cáo | 2026-12-20</code>"
+)
 
 
 class TokenRedactingFormatter(logging.Formatter):
@@ -83,7 +92,7 @@ def render_list(groups: dict[str, list[Task]], page: int = 0) -> tuple[str, Inli
     page = min(page, last_page)
     start = page * TASKS_PER_PAGE
     shown = entries[start : start + TASKS_PER_PAGE]
-    parts = []
+    parts = ["Boss, em gửi danh sách việc đang mở."]
     buttons = []
 
     for section, tasks in groups.items():
@@ -134,7 +143,7 @@ def create_dispatcher(
 
     @dispatcher.message(CommandStart())
     async def start(message: Message) -> None:
-        await message.answer("Chào bạn! Karen đang chạy.")
+        await message.answer(START_MESSAGE, parse_mode=ParseMode.HTML)
 
     @dispatcher.message(Command("add"))
     async def add_task(message: Message, command: CommandObject) -> None:
@@ -147,9 +156,13 @@ def create_dispatcher(
 
         store.add(title, due_date)
         name = escape(shorten(title, 3900), quote=False)
-        when = "hôm nay," if due_date == today else "ngày"
-        await message.answer(f"Mình đã thêm <b>{name}</b> cho {when} <b>{format_date(due_date)}</b>.",
-                             parse_mode=ParseMode.HTML)
+        when = f"ngày <b>{format_date(due_date)}</b>"
+        if due_date == today:
+            when = f"hôm nay ({when})"
+        await message.answer(
+            f"Boss, em đã thêm <b>{name}</b> cho {when}.",
+            parse_mode=ParseMode.HTML,
+        )
 
     @dispatcher.message(Command("list"))
     async def list_tasks(message: Message) -> None:
@@ -170,11 +183,11 @@ def create_dispatcher(
             else:
                 title, changed = None, False
             if changed and title is not None:
-                await callback.answer(f"Đã hoàn thành {shorten(title, 160)}")
+                await callback.answer(f"Em đã đánh dấu {shorten(title, 150)} là hoàn thành, Boss.")
             elif title is not None:
-                await callback.answer("Việc này đã xong.")
+                await callback.answer("Boss, việc này đã xong rồi ạ.")
             else:
-                await callback.answer("Mình không tìm thấy việc này.")
+                await callback.answer("Boss, em không tìm thấy việc này.")
             page = 0
         else:
             await callback.answer()

@@ -84,7 +84,10 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(requests), 1)
         self.assertIsInstance(requests[0], SendMessage)
         self.assertEqual(requests[0].chat_id, OWNER_ID)
-        self.assertIn("Karen", requests[0].text)
+        self.assertEqual(requests[0].parse_mode, "HTML")
+        self.assertTrue(requests[0].text.startswith("Chào Boss, em là Karen."))
+        for expected in ("/add", "YYYY-MM-DD", "/list", "Hôm nay", "Sắp tới", "Còn dang dở", "Xong"):
+            self.assertIn(expected, requests[0].text)
 
     async def test_start_ignores_other_users_and_group_chats(self):
         for user_id, chat_id, chat_type in (
@@ -96,11 +99,13 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_list_regroups_the_task_01_items_at_vietnam_midnight(self):
         reply, = await self.command("/add   Rà bảng tổng hợp báo cáo Tuần 7  ")
+        self.assertIn("Boss, em đã thêm", reply.text)
         self.assertIn("14/12/2026", reply.text)
         await self.command("/add Đối chiếu bằng chứng Gate G1 | 2026-12-16")
         await self.command("/add Kiểm tra ma trận yêu cầu RFP | 2026-12-13")
 
         listing, = await self.command("/list")
+        self.assertTrue(listing.text.startswith("Boss, em gửi danh sách việc đang mở."))
         self.assertRegex(listing.text, re.compile(
             r"Hôm nay.*Rà bảng tổng hợp báo cáo Tuần 7.*Sắp tới.*Đối chiếu bằng chứng Gate G1"
             r".*Còn dang dở.*Kiểm tra ma trận yêu cầu RFP", re.S,
@@ -129,6 +134,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         for command, response in cases:
             with self.subTest(command=command):
                 reply, = await self.command(command)
+                self.assertIn("Boss", reply.text)
                 self.assertIn(response, reply.text)
         self.assertEqual(self.stored_tasks(), [])
 
@@ -140,6 +146,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(buttons, ["done:1", "done:2"])
 
         answer, edit = await self.click(buttons[0])
+        self.assertIn("Boss", answer.text)
         self.assertIn("hoàn thành", answer.text)
         self.assertIsInstance(edit, EditMessageText)
         self.assertEqual(edit.message_id, 50)

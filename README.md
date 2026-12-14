@@ -27,7 +27,7 @@ Mở `.env` và điền hai giá trị sau. Biến môi trường đã đặt tr
 .\.venv\Scripts\python.exe karen.py
 ```
 
-Mở chat riêng với bot trên Telegram Desktop từ tài khoản có ID đã cấu hình và gửi `/start`. Karen trả lời “Chào bạn! Karen đang chạy.” Dùng `Ctrl+C` trong PowerShell để dừng. Mỗi token chỉ nên có một tiến trình polling đang chạy. [aiogram — Long-polling](https://docs.aiogram.dev/en/latest/dispatcher/long_polling.html)
+Mở chat riêng với bot trên Telegram Desktop từ tài khoản có ID đã cấu hình và gửi `/start`. Karen chào và liệt kê các chức năng hiện có (`/add`, `/list`, nút **Xong**). Dùng `Ctrl+C` trong PowerShell để dừng. Mỗi token chỉ nên có một tiến trình polling đang chạy. [aiogram — Long-polling](https://docs.aiogram.dev/en/latest/dispatcher/long_polling.html)
 
 Karen lưu các việc tại `data/tasks.sqlite3`. Git bỏ qua tệp `.env` và thư mục `data/`.
 
