@@ -367,6 +367,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIsNone(settings.gemini_api_key)
         self.assertEqual(settings.gemini_model, "gemini-3.5-flash-lite")
         self.assertEqual(settings.gemini_thinking_level, "minimal")
+        self.assertEqual(settings.gemini_max_output_tokens, 1024)
         self.assertNotIn(TOKEN, repr(settings))
 
     def test_settings_load_optional_gemini_key_and_model_without_exposing_secrets(self):
@@ -399,11 +400,13 @@ class SettingsTests(unittest.TestCase):
                 "GEMINI_API_KEY": api_key,
                 "KAREN_GEMINI_MODEL": "gemini-4-hydrogen",
                 "KAREN_GEMINI_THINKING_LEVEL": " medium ",
+                "KAREN_GEMINI_MAX_OUTPUT_TOKENS": " 2048 ",
             },
             clear=True,
         ):
             custom_thinking = Settings.from_env()
         self.assertEqual(custom_thinking.gemini_thinking_level, "medium")
+        self.assertEqual(custom_thinking.gemini_max_output_tokens, 2048)
 
         with patch.dict(
             os.environ,
@@ -413,6 +416,7 @@ class SettingsTests(unittest.TestCase):
                 "GEMINI_API_KEY": "   ",
                 "KAREN_GEMINI_MODEL": "   ",
                 "KAREN_GEMINI_THINKING_LEVEL": "   ",
+                "KAREN_GEMINI_MAX_OUTPUT_TOKENS": "   ",
             },
             clear=True,
         ):
@@ -421,6 +425,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIsNone(blank_settings.gemini_api_key)
         self.assertEqual(blank_settings.gemini_model, "gemini-3.5-flash-lite")
         self.assertEqual(blank_settings.gemini_thinking_level, "minimal")
+        self.assertEqual(blank_settings.gemini_max_output_tokens, 1024)
 
     def test_configuration_errors_identify_the_variable_without_exposing_token(self):
         from karen import Settings
@@ -429,6 +434,14 @@ class SettingsTests(unittest.TestCase):
             ({"KAREN_OWNER_ID": str(OWNER_ID)}, "KAREN_BOT_TOKEN"),
             ({"KAREN_BOT_TOKEN": TOKEN, "KAREN_OWNER_ID": "@someone"}, "KAREN_OWNER_ID"),
             ({"KAREN_BOT_TOKEN": TOKEN, "KAREN_OWNER_ID": "0"}, "KAREN_OWNER_ID"),
+            (
+                {"KAREN_BOT_TOKEN": TOKEN, "KAREN_OWNER_ID": str(OWNER_ID), "KAREN_GEMINI_MAX_OUTPUT_TOKENS": "0"},
+                "KAREN_GEMINI_MAX_OUTPUT_TOKENS",
+            ),
+            (
+                {"KAREN_BOT_TOKEN": TOKEN, "KAREN_OWNER_ID": str(OWNER_ID), "KAREN_GEMINI_MAX_OUTPUT_TOKENS": "abc"},
+                "KAREN_GEMINI_MAX_OUTPUT_TOKENS",
+            ),
         ):
             with self.subTest(variable=missing):
                 with patch.dict(os.environ, environment, clear=True):

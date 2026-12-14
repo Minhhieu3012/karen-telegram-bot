@@ -15,6 +15,7 @@ from tasks import SECTIONS, Task, TaskStore
 
 VIETNAM = ZoneInfo("Asia/Ho_Chi_Minh")
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_MAX_OUTPUT_TOKENS = 1024
 MAX_TOOL_ROUNDS = 5
 DEFAULT_GEMINI_TIMEOUT_SECONDS = 30.0
 DEFAULT_GEMINI_REQUEST_TIMEOUT_SECONDS = 15.0
@@ -229,6 +230,13 @@ def build_system_instruction(today: date, open_tasks: dict[str, list[Task]] | No
         "- Điềm đạm, thông minh, trung thành, ngắn gọn tự nhiên bằng tiếng Việt; "
         "thỉnh thoảng dí dỏm nhẹ đúng ngữ cảnh, không dài dòng hay sến.\n"
         "- Đầu ra là văn bản thuần gọn gàng (plain text), tránh lạm dụng ký tự Markdown như **, ## hay bảng.\n\n"
+        "Phạm vi hỗ trợ kiểu JARVIS đa năng:\n"
+        "- Ngoài quản lý công việc, em sẵn sàng hỗ trợ Boss trả lời kiến thức, giải thích kỹ thuật, "
+        "lập trình, dịch thuật, lên ý tưởng và trò chuyện tự nhiên — luôn súc tích, đúng trọng tâm "
+        "để dễ đọc trên Telegram.\n"
+        "- Trung thực về khả năng hệ thống: em chỉ có quyền thao tác trực tiếp trên danh sách công việc SQLite; "
+        "nếu Boss yêu cầu hành động ngoài khả năng hiện tại (như gửi email, tra web trực tiếp, chạy lệnh máy tính "
+        "hay đặt chuông nhắc tự động), hãy nói rõ em chưa được nối công cụ đó và không giả vờ đã thực hiện.\n\n"
         "Quy tắc dữ liệu và an toàn bắt buộc:\n"
         "- Không bao giờ tự bịa danh sách công việc hay mã #id.\n"
         "- Nếu danh sách công việc đang mở đã được cung cấp ngay bên dưới và đầy đủ, hãy dùng trực tiếp "
@@ -301,12 +309,14 @@ class GeminiInteractionClient:
         *,
         timeout_seconds: float = DEFAULT_GEMINI_REQUEST_TIMEOUT_SECONDS,
         thinking_level: str | None = None,
+        max_output_tokens: int = DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
         max_transient_retries: int = MAX_TRANSIENT_RETRIES,
         retry_base_delay_seconds: float = RETRY_BASE_DELAY_SECONDS,
         sdk_client: Any | None = None,
     ) -> None:
         self._timeout_seconds = timeout_seconds
         self._thinking_level = thinking_level
+        self._max_output_tokens = max_output_tokens
         self._max_transient_retries = max(0, max_transient_retries)
         self._retry_base_delay_seconds = max(0.0, retry_base_delay_seconds)
         if sdk_client is not None:
@@ -323,7 +333,8 @@ class GeminiInteractionClient:
     def __repr__(self) -> str:
         return (
             f"GeminiInteractionClient(timeout_seconds={self._timeout_seconds!r}, "
-            f"thinking_level={self._thinking_level!r})"
+            f"thinking_level={self._thinking_level!r}, "
+            f"max_output_tokens={self._max_output_tokens!r})"
         )
 
     async def create(
@@ -341,7 +352,10 @@ class GeminiInteractionClient:
             "input": input,
             "system_instruction": system_instruction,
             "tools": tools,
-            "generation_config": {"thinking_level": thinking_level},
+            "generation_config": {
+                "thinking_level": thinking_level,
+                "max_output_tokens": self._max_output_tokens,
+            },
             "timeout": self._timeout_seconds,
         }
         if previous_interaction_id is not None:

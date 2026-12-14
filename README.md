@@ -21,6 +21,7 @@ Mở `.env` và điền thông tin cấu hình. Biến môi trường đã đặ
 | `GEMINI_API_KEY` | Tùy chọn. Khóa API để bật hội thoại tự nhiên bằng Gemini API; nếu bỏ trống, bot vẫn chạy các lệnh nhanh `/add`, `/list`. |
 | `KAREN_GEMINI_MODEL` | Tùy chọn. Tên model Gemini sử dụng cho trợ lý AI, mặc định là `gemini-3.5-flash-lite` (tối ưu độ trễ thấp; có thể đổi sang `gemini-4-hydrogen`). |
 | `KAREN_GEMINI_THINKING_LEVEL` | Tùy chọn. Mức suy luận (`minimal`, `low`, `medium`, `high`). Mặc định tự chọn `minimal` cho dòng `flash-lite` và `low` cho `gemini-4-*`. |
+| `KAREN_GEMINI_MAX_OUTPUT_TOKENS` | Tùy chọn. Giới hạn độ dài tối đa của mỗi câu trả lời AI (số nguyên dương, mặc định `1024`) để giữ phản hồi súc tích và kiểm soát quota. |
 
 `KAREN_OWNER_ID` là mã người gửi `message.from.id` khi tài khoản chủ gửi tin nhắn trong chat riêng với bot. Mã này có thể xem qua `getUpdates` của bot trước khi chạy polling. Giữ token trong `.env` hoặc biến môi trường cục bộ. [Telegram Bot API — getUpdates](https://core.telegram.org/bots/api#getupdates)
 

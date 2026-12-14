@@ -20,6 +20,7 @@ from aiogram.utils.token import TokenValidationError
 from dotenv import load_dotenv
 
 from assistant import (
+    DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
     DEFAULT_GEMINI_MODEL,
     GeminiInteractionClient,
     KarenAssistant,
@@ -88,6 +89,7 @@ class Settings:
     gemini_api_key: str | None = field(default=None, repr=False)
     gemini_model: str = DEFAULT_GEMINI_MODEL
     gemini_thinking_level: str = field(default_factory=lambda: default_thinking_level_for_model(DEFAULT_GEMINI_MODEL))
+    gemini_max_output_tokens: int = DEFAULT_GEMINI_MAX_OUTPUT_TOKENS
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -105,12 +107,20 @@ class Settings:
             os.environ.get("KAREN_GEMINI_THINKING_LEVEL", "").strip()
             or default_thinking_level_for_model(gemini_model)
         )
+        raw_max_tokens = os.environ.get("KAREN_GEMINI_MAX_OUTPUT_TOKENS", "").strip()
+        if not raw_max_tokens:
+            gemini_max_output_tokens = DEFAULT_GEMINI_MAX_OUTPUT_TOKENS
+        elif re.fullmatch(r"[1-9][0-9]{0,6}", raw_max_tokens):
+            gemini_max_output_tokens = int(raw_max_tokens)
+        else:
+            raise ValueError("KAREN_GEMINI_MAX_OUTPUT_TOKENS phải là số nguyên dương.")
         return cls(
             token=token,
             owner_id=int(owner_id),
             gemini_api_key=gemini_api_key,
             gemini_model=gemini_model,
             gemini_thinking_level=gemini_thinking_level,
+            gemini_max_output_tokens=gemini_max_output_tokens,
         )
 
 
@@ -171,7 +181,7 @@ def render_start(ai_enabled: bool) -> str:
     if ai_enabled:
         lines.extend([
             "<b>Trò chuyện tự nhiên với em:</b>",
-            "Boss có thể nhắn tiếng Việt tự nhiên để thêm việc, xem việc, đánh dấu xong, dời lịch, hoặc xóa việc (em sẽ luôn hỏi xác nhận trước khi xóa).",
+            "Boss có thể nhắn tiếng Việt tự nhiên để quản lý công việc (thêm, xem, đánh dấu xong, dời lịch, xóa có xác nhận) hoặc hỏi đáp kiến thức, hỗ trợ công việc hằng ngày.",
             "",
         ])
     lines.extend([
@@ -382,12 +392,14 @@ async def run(settings: Settings, *, background: bool = False) -> None:
         client = GeminiInteractionClient(
             api_key=settings.gemini_api_key,
             thinking_level=settings.gemini_thinking_level,
+            max_output_tokens=settings.gemini_max_output_tokens,
         )
         assistant = KarenAssistant(store, client, model=settings.gemini_model)
         LOGGER.info(
-            "Đã bật trợ lý AI Karen với model %s (thinking_level=%s)",
+            "Đã bật trợ lý AI Karen với model %s (thinking_level=%s, max_output_tokens=%d)",
             settings.gemini_model,
             settings.gemini_thinking_level,
+            settings.gemini_max_output_tokens,
         )
     else:
         LOGGER.info("Chưa đặt GEMINI_API_KEY; Karen chạy ở chế độ lệnh nhanh.")

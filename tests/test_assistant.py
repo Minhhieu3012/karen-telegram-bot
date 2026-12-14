@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 from assistant import (
+    DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
     DEFAULT_GEMINI_MODEL,
     FALLBACK_EMPTY_REPLY,
     FALLBACK_ERROR_REPLY,
@@ -878,7 +879,10 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.id, "int_ok_3")
         self.assertEqual(res.output_text, "Chào Boss.")
         self.assertEqual(fake_create.await_count, 3)
-        self.assertEqual(fake_create.await_args.kwargs["generation_config"], {"thinking_level": "minimal"})
+        self.assertEqual(
+            fake_create.await_args.kwargs["generation_config"],
+            {"thinking_level": "minimal", "max_output_tokens": DEFAULT_GEMINI_MAX_OUTPUT_TOKENS},
+        )
         self.assertEqual([call.args[0] for call in mock_sleep.await_args_list], [0.8, 1.6])
 
         # For gemini-4-hydrogen, default thinking_level automatically maps to "low" (never invalid "minimal")
@@ -892,10 +896,18 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
             tools=[],
             previous_interaction_id=None,
         )
-        self.assertEqual(fake_create.await_args.kwargs["generation_config"], {"thinking_level": "low"})
+        self.assertEqual(
+            fake_create.await_args.kwargs["generation_config"],
+            {"thinking_level": "low", "max_output_tokens": DEFAULT_GEMINI_MAX_OUTPUT_TOKENS},
+        )
 
-        # Explicit thinking_level override is respected
-        client_custom = GeminiInteractionClient(api_key="fake-key", thinking_level="medium", sdk_client=fake_sdk)
+        # Explicit thinking_level and max_output_tokens overrides are respected
+        client_custom = GeminiInteractionClient(
+            api_key="fake-key",
+            thinking_level="medium",
+            max_output_tokens=512,
+            sdk_client=fake_sdk,
+        )
         await client_custom.create(
             model="gemini-4-hydrogen",
             input="Chào",
@@ -903,7 +915,10 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
             tools=[],
             previous_interaction_id=None,
         )
-        self.assertEqual(fake_create.await_args.kwargs["generation_config"], {"thinking_level": "medium"})
+        self.assertEqual(
+            fake_create.await_args.kwargs["generation_config"],
+            {"thinking_level": "medium", "max_output_tokens": 512},
+        )
 
         # Permanent HTTP 400 fails immediately on attempt 1 without sleeping or retrying
         fake_create.reset_mock()
@@ -948,6 +963,18 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
         sys_prompt_large = client2.calls[0].system_instruction
         self.assertIn("list_tasks", sys_prompt_large)
         self.assertNotIn("Việc 55", sys_prompt_large)
+
+    async def test_system_instruction_supports_versatile_jarvis_scope_with_capability_honesty(self) -> None:
+        self.assertEqual(DEFAULT_GEMINI_MAX_OUTPUT_TOKENS, 1024)
+        client = FakeInteractionClient([
+            InteractionResponse(id="int_j", output_text="Dạ Boss.", function_calls=()),
+        ])
+        assistant = self.make_assistant(client)
+        await assistant.reply("Giải thích async/await trong Python giúp anh")
+
+        sys_prompt = client.calls[0].system_instruction
+        self.assertIn("kiến thức", sys_prompt)
+        self.assertIn("không giả vờ", sys_prompt.lower())
 
 
 if __name__ == "__main__":
