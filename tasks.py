@@ -24,6 +24,14 @@ CREATE TABLE IF NOT EXISTS tasks (
 """
 
 
+STATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS assistant_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) STRICT;
+"""
+
+
 def parse_add(arguments: str | None, today: date) -> tuple[str, date]:
     title, separator, date_text = (arguments or "").partition("|")
     title = title.strip()
@@ -49,16 +57,34 @@ class Task:
     due_date: date
 
 
+def _to_task(row: tuple[int, str, str]) -> Task:
+    return Task(row[0], row[1], date.fromisoformat(row[2]))
+
+
 class TaskStore:
     def __init__(self, path: Path) -> None:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute(SCHEMA)
+            db.execute(STATE_SCHEMA)
 
-    def add(self, title: str, due_date: date) -> None:
+    def add(self, title: str, due_date: date) -> Task:
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("INSERT INTO tasks (title, due_date) VALUES (?, ?)", (title, due_date.isoformat()))
+            row = db.execute(
+                "INSERT INTO tasks (title, due_date) VALUES (?, ?) RETURNING id, title, due_date",
+                (title, due_date.isoformat()),
+            ).fetchone()
+        assert row is not None
+        return _to_task(row)
+
+    def get(self, task_id: int) -> Task | None:
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute(
+                "SELECT id, title, due_date FROM tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+        return _to_task(row) if row is not None else None
 
     def list_open(self, today: date) -> dict[str, list[Task]]:
         groups: dict[str, list[Task]] = {section: [] for section in SECTIONS}
@@ -92,3 +118,50 @@ class TaskStore:
 
             existing = db.execute("SELECT title FROM tasks WHERE id = ?", (task_id,)).fetchone()
             return (existing[0] if existing is not None else None), False
+
+    def reschedule(self, task_id: int, new_due_date: date) -> tuple[Task | None, str]:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            updated = db.execute(
+                "UPDATE tasks SET due_date = ? WHERE id = ? AND is_done = 0 RETURNING id, title, due_date",
+                (new_due_date.isoformat(), task_id),
+            ).fetchone()
+            if updated is not None:
+                return _to_task(updated), "updated"
+
+            existing = db.execute(
+                "SELECT id, title, due_date FROM tasks WHERE id = ?",
+                (task_id,),
+            ).fetchone()
+            if existing is not None:
+                return _to_task(existing), "already_done"
+            return None, "not_found"
+
+    def delete(self, task_id: int) -> Task | None:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            deleted = db.execute(
+                "DELETE FROM tasks WHERE id = ? RETURNING id, title, due_date",
+                (task_id,),
+            ).fetchone()
+        return _to_task(deleted) if deleted is not None else None
+
+    def get_state(self, key: str) -> str | None:
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute(
+                "SELECT value FROM assistant_state WHERE key = ?",
+                (key,),
+            ).fetchone()
+        return row[0] if row is not None else None
+
+    def set_state(self, key: str, value: str) -> None:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                """
+                INSERT INTO assistant_state (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, value),
+            )
+
+    def delete_state(self, key: str) -> None:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DELETE FROM assistant_state WHERE key = ?", (key,))
