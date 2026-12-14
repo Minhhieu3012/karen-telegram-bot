@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 import logging
 import os
@@ -6,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from html import escape
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -23,6 +25,27 @@ from tasks import Task, TaskStore, parse_add
 BASE_DIR = Path(__file__).resolve().parent
 VIETNAM = ZoneInfo("Asia/Ho_Chi_Minh")
 TASKS_PER_PAGE = 10
+LOGGER = logging.getLogger("karen")
+
+
+class TokenRedactingFormatter(logging.Formatter):
+    def __init__(self, token: str) -> None:
+        super().__init__("%(asctime)s %(levelname)s %(message)s")
+        self.token = token
+
+    def format(self, record: logging.LogRecord) -> str:
+        message = super().format(record)
+        return message.replace(self.token, "[TOKEN]") if self.token else message
+
+
+def make_log_handler(log_file: Path | None, token: str) -> logging.Handler:
+    if log_file is None:
+        handler = logging.StreamHandler()
+    else:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(log_file, maxBytes=1_000_000, backupCount=2, encoding="utf-8")
+    handler.setFormatter(TokenRedactingFormatter(token))
+    return handler
 
 
 @dataclass(frozen=True)
@@ -167,29 +190,55 @@ def create_dispatcher(
     return dispatcher
 
 
-async def run(settings: Settings) -> None:
+async def wait_for_telegram(bot: Bot) -> None:
+    while True:
+        try:
+            await bot.me()
+            return
+        except TelegramNetworkError:
+            LOGGER.warning("Chưa kết nối được Telegram. Karen sẽ thử lại sau 15 giây.")
+            await asyncio.sleep(15)
+
+
+async def run(settings: Settings, *, background: bool = False) -> None:
     async with Bot(settings.token) as bot:
-        dispatcher = create_dispatcher(settings.owner_id, TaskStore(BASE_DIR / "data" / "tasks.sqlite3"))
+        database = BASE_DIR / "data" / "tasks.sqlite3"
+        dispatcher = create_dispatcher(settings.owner_id, TaskStore(database))
+        LOGGER.info("Đang dùng SQLite tại %s", database)
+        if background:
+            await wait_for_telegram(bot)
         await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
 
 
-def main() -> None:
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Chạy bot Telegram Karen.")
+    parser.add_argument("--background", action="store_true", help="Ghi nhật ký vào data/karen.log và chờ kết nối Telegram.")
+    args = parser.parse_args()
     load_dotenv(BASE_DIR / ".env", encoding="utf-8-sig")
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    token = os.environ.get("KAREN_BOT_TOKEN", "").strip()
+    log_file = BASE_DIR / "data" / "karen.log" if args.background else None
+    logging.basicConfig(level=logging.INFO, handlers=[make_log_handler(log_file, token)])
     try:
         settings = Settings.from_env()
     except ValueError as exc:
-        raise SystemExit(str(exc)) from None
+        LOGGER.error("%s", exc)
+        return 1
 
     try:
-        asyncio.run(run(settings))
+        asyncio.run(run(settings, background=args.background))
     except (TokenValidationError, TelegramUnauthorizedError):
-        raise SystemExit("Telegram không chấp nhận KAREN_BOT_TOKEN. Kiểm tra lại token trong .env.") from None
+        LOGGER.error("Telegram không chấp nhận KAREN_BOT_TOKEN. Kiểm tra lại token trong .env.")
+        return 1
     except TelegramNetworkError:
-        raise SystemExit("Karen chưa kết nối được Telegram. Kiểm tra kết nối mạng rồi chạy lại.") from None
+        LOGGER.error("Karen chưa kết nối được Telegram. Kiểm tra kết nối mạng rồi chạy lại.")
+        return 1
     except KeyboardInterrupt:
-        return
+        LOGGER.info("Đã dừng Karen.")
+    except Exception:
+        LOGGER.exception("Karen dừng do lỗi.")
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
