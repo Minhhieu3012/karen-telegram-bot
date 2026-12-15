@@ -4,12 +4,14 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 
+VIETNAM = ZoneInfo("Asia/Ho_Chi_Minh")
 SECTIONS = ("Hôm nay", "Sắp tới", "Còn dang dở")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL
         CHECK (length(trim(title, char(9, 10, 11, 12, 13, 32))) > 0),
     due_date TEXT NOT NULL
@@ -32,6 +34,18 @@ CREATE TABLE IF NOT EXISTS assistant_state (
 """
 
 
+def parse_iso_date(value: object) -> date | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
 def parse_add(arguments: str | None, today: date) -> tuple[str, date]:
     title, separator, date_text = (arguments or "").partition("|")
     title = title.strip()
@@ -40,13 +54,9 @@ def parse_add(arguments: str | None, today: date) -> tuple[str, date]:
     if not separator:
         return title, today
 
-    date_text = date_text.strip()
-    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date_text):
-        try:
-            return title, date.fromisoformat(date_text)
-        except ValueError:
-            pass
-
+    due_date = parse_iso_date(date_text)
+    if due_date is not None:
+        return title, due_date
     raise ValueError("Boss ơi, ngày này không hợp lệ. Boss nhập lại theo dạng YYYY-MM-DD nhé. Em chưa thêm việc.")
 
 
@@ -66,8 +76,23 @@ class TaskStore:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'"
+            ).fetchone()
+            legacy = existing is not None and "AUTOINCREMENT" not in existing[0].upper()
+            if legacy:
+                db.execute("ALTER TABLE tasks RENAME TO tasks_legacy")
             db.execute(SCHEMA)
             db.execute(STATE_SCHEMA)
+            if legacy:
+                db.execute("""
+                    INSERT INTO tasks (id, title, due_date, is_done)
+                    SELECT id, title, due_date, is_done FROM tasks_legacy
+                    """)
+                db.execute("DROP TABLE tasks_legacy")
+                # A pending legacy confirmation may refer to an ID already reused.
+                db.execute("DELETE FROM assistant_state WHERE key = 'pending_deletes'")
 
     def add(self, title: str, due_date: date) -> Task:
         with closing(sqlite3.connect(self.path)) as db, db:

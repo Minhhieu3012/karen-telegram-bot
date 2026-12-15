@@ -5,7 +5,7 @@ from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from tasks import SCHEMA, Task, TaskStore
+from tasks import Task, TaskStore
 
 
 class TaskStoreTests(unittest.TestCase):
@@ -73,10 +73,17 @@ class TaskStoreTests(unittest.TestCase):
     def test_existing_tasks_only_database_upgrades_cleanly(self) -> None:
         legacy_db = Path(self.temp.name) / "legacy.sqlite3"
         with closing(sqlite3.connect(legacy_db)) as db, db:
-            db.execute(SCHEMA)
+            db.execute("""
+                CREATE TABLE tasks (
+                    id INTEGER PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    due_date TEXT NOT NULL,
+                    is_done INTEGER NOT NULL DEFAULT 0
+                ) STRICT
+                """)
             db.execute(
-                "INSERT INTO tasks (title, due_date, is_done) VALUES (?, ?, ?)",
-                ("Việc cũ", "2026-12-13", 0),
+                "INSERT INTO tasks (id, title, due_date, is_done) VALUES (?, ?, ?, ?), (?, ?, ?, ?)",
+                (1, "Việc cũ", "2026-12-13", 0, 9, "Việc đã xong", "2026-12-12", 1),
             )
             tables_before = {
                 row[0]
@@ -91,4 +98,8 @@ class TaskStoreTests(unittest.TestCase):
             [Task(1, "Việc cũ", date(2026, 12, 13))],
         )
         upgraded.set_state("last_interaction_id", "int_legacy")
-        self.assertEqual(upgraded.get_state("last_interaction_id"), "int_legacy")
+        self.assertEqual(upgraded.complete(9), ("Việc đã xong", False))
+        upgraded.delete(9)
+        reopened = TaskStore(legacy_db)
+        self.assertGreater(reopened.add("Việc mới", date(2026, 12, 14)).id, 9)
+        self.assertEqual(reopened.get_state("last_interaction_id"), "int_legacy")

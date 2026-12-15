@@ -10,18 +10,20 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 from assistant import (
-    DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
-    DEFAULT_GEMINI_MODEL,
     FALLBACK_EMPTY_REPLY,
     FALLBACK_ERROR_REPLY,
     MAX_TOOL_ROUNDS,
     STATE_LAST_INTERACTION_ID,
     STATE_PENDING_DELETES,
+    KarenAssistant,
+)
+from gemini_client import (
+    DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
+    DEFAULT_GEMINI_MODEL,
     FunctionCall,
     GeminiInteractionClient,
     InteractionError,
     InteractionResponse,
-    KarenAssistant,
     default_thinking_level_for_model,
 )
 from tasks import TaskStore
@@ -318,7 +320,7 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
             ),
         ])
         assistant2 = self.make_assistant(client2, store=reopened_store)
-        reply = await assistant2.reply("Ừ xóa đi")
+        reply = await assistant2.reply("Xác nhận xóa #1")
 
         self.assertEqual(reply, "Đã xóa xong #1 Việc tạm rồi, Boss.")
         self.assertEqual(client2.calls[0].previous_interaction_id, "int_arm_2")
@@ -329,6 +331,23 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(reopened_store.get(task.id))
         self.assertIsNone(reopened_store.get_state(STATE_PENDING_DELETES))
+
+    async def test_delete_preserves_task_when_owner_declines_or_changes_topic(self) -> None:
+        for message in ("Không xóa nhé", "Ừ xóa đi... à không", "Hôm nay có việc gì?"):
+            with self.subTest(message=message):
+                task = self.store.add("Việc cần giữ", date(2026, 12, 14))
+                delete_call = FunctionCall("delete", "delete_task", {"task_id": task.id})
+                client = FakeInteractionClient([
+                    InteractionResponse("arm", None, (delete_call,)),
+                    InteractionResponse("ask", "Boss xác nhận xóa nhé?"),
+                    InteractionResponse("retry", None, (delete_call,)),
+                    InteractionResponse("reply", "Em đã nghe, Boss."),
+                ])
+                assistant = self.make_assistant(client)
+                await assistant.reply(f"Xóa việc #{task.id}")
+                await assistant.reply(message)
+                self.assertEqual(self.store.get(task.id), task)
+                self.assertIsNone(self.store.get_state(STATE_PENDING_DELETES))
 
     async def test_delete_supports_multiple_tasks_and_expires_when_unconfirmed(self) -> None:
         t1 = self.store.add("Việc một", date(2026, 12, 14))
@@ -350,7 +369,10 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
             InteractionResponse(
                 id="int_m2_1",
                 output_text=None,
-                function_calls=(FunctionCall(id="go_1", name="delete_task", arguments={"task_id": t1.id}),),
+                function_calls=(
+                    FunctionCall(id="go_1", name="delete_task", arguments={"task_id": t1.id}),
+                    FunctionCall(id="wrong_2", name="delete_task", arguments={"task_id": t2.id}),
+                ),
             ),
             InteractionResponse(id="int_m2_2", output_text="Đã xóa #1, giữ lại #2 ạ.", function_calls=()),
             # Turn 3: trying to delete #2 now must require fresh confirmation (previous arm expired!)
@@ -667,7 +689,7 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
         # 6. HTTP 500 with previous_interaction_id -> is_invalid_previous_id=False
         fake_create.side_effect = FakeApiError("Internal Server Error", code=500)
         with (
-            patch("assistant.asyncio.sleep", new_callable=AsyncMock),
+            patch("gemini_client.asyncio.sleep", new_callable=AsyncMock),
             self.assertLogs("karen.assistant", level="WARNING"),
             self.assertRaises(InteractionError) as ctx_500,
         ):
@@ -842,7 +864,7 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
                 super().__init__(msg)
                 self.code = code
 
-        with patch("assistant.genai.Client") as mock_genai_client:
+        with patch("gemini_client.genai.Client") as mock_genai_client:
             GeminiInteractionClient(api_key="fake-key", timeout_seconds=15.0)
             mock_genai_client.assert_called_once_with(
                 api_key="fake-key",
@@ -863,7 +885,7 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
         client = GeminiInteractionClient(api_key="fake-key", sdk_client=fake_sdk)
 
         with (
-            patch("assistant.asyncio.sleep", new_callable=AsyncMock) as mock_sleep,
+            patch("gemini_client.asyncio.sleep", new_callable=AsyncMock) as mock_sleep,
             self.assertLogs("karen.assistant", level="WARNING") as retry_logs,
         ):
             res = await client.create(
@@ -923,7 +945,7 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
         # Permanent HTTP 400 fails immediately on attempt 1 without sleeping or retrying
         fake_create.reset_mock()
         fake_create.side_effect = FakeStatusError("Bad Request", 400)
-        with patch("assistant.asyncio.sleep", new_callable=AsyncMock) as mock_sleep_400:
+        with patch("gemini_client.asyncio.sleep", new_callable=AsyncMock) as mock_sleep_400:
             with self.assertRaises(InteractionError):
                 await client.create(
                     model="gemini-3.5-flash-lite",

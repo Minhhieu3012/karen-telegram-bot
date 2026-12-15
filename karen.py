@@ -9,7 +9,6 @@ from datetime import date, datetime, timezone
 from html import escape
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.enums import ChatAction, ChatType, ParseMode
@@ -19,31 +18,27 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from aiogram.utils.token import TokenValidationError
 from dotenv import load_dotenv
 
-from assistant import (
+from assistant import KarenAssistant, STATE_LAST_INTERACTION_ID, STATE_PENDING_DELETES
+from gemini_client import (
     DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
     DEFAULT_GEMINI_MODEL,
     GeminiInteractionClient,
-    KarenAssistant,
-    STATE_LAST_INTERACTION_ID,
-    STATE_PENDING_DELETES,
     default_thinking_level_for_model,
 )
-from tasks import Task, TaskStore, parse_add
+from tasks import VIETNAM, Task, TaskStore, parse_add
 
 
 BASE_DIR = Path(__file__).resolve().parent
-VIETNAM = ZoneInfo("Asia/Ho_Chi_Minh")
 TASKS_PER_PAGE = 10
 TYPING_REFRESH_SECONDS = 4.0
 LOGGER = logging.getLogger("karen")
 
 
 class SecretRedactingFormatter(logging.Formatter):
-    def __init__(self, secrets: str | Iterable[tuple[str, str] | str] = ()) -> None:
+    def __init__(self, secrets: Iterable[tuple[str, str] | str]) -> None:
         super().__init__("%(asctime)s %(levelname)s %(message)s")
-        items: Iterable[tuple[str, str] | str] = [(secrets, "[SECRET]")] if isinstance(secrets, str) else secrets
         pairs: list[tuple[str, str]] = []
-        for item in items:
+        for item in secrets:
             if isinstance(item, tuple):
                 secret, placeholder = item
             else:
@@ -60,12 +55,6 @@ class SecretRedactingFormatter(logging.Formatter):
         return message
 
 
-class TokenRedactingFormatter(SecretRedactingFormatter):
-    def __init__(self, token: str) -> None:
-        super().__init__([(token, "[TOKEN]")] if token else ())
-        self.token = token
-
-
 def make_log_handler(
     log_file: Path | None,
     secrets: str | Iterable[tuple[str, str] | str] = (),
@@ -75,10 +64,8 @@ def make_log_handler(
     else:
         log_file.parent.mkdir(parents=True, exist_ok=True)
         handler = RotatingFileHandler(log_file, maxBytes=1_000_000, backupCount=2, encoding="utf-8")
-    formatter: logging.Formatter = (
-        TokenRedactingFormatter(secrets) if isinstance(secrets, str) else SecretRedactingFormatter(secrets)
-    )
-    handler.setFormatter(formatter)
+    secrets = [(secrets, "[TOKEN]")] if isinstance(secrets, str) else secrets
+    handler.setFormatter(SecretRedactingFormatter(secrets))
     return handler
 
 
@@ -216,7 +203,7 @@ def render_list(groups: dict[str, list[Task]], page: int = 0) -> tuple[str, Inli
             lines.append(f"• #{task.id} {escape(shorten(title, 180), quote=False)} · {format_date(task.due_date)}")
             buttons.append([InlineKeyboardButton(
                 text=f"Xong · #{task.id} {shorten(title, 36)}",
-                callback_data=f"done:{task.id}",
+                callback_data=f"done2:{task.id}",
             )])
         if len(lines) == 1:
             lines.append("Xem ở trang khác." if tasks else "Chưa có việc.")
@@ -340,7 +327,7 @@ def create_dispatcher(
             if chunk.strip():
                 await message.answer(chunk, parse_mode=None)
 
-    @dispatcher.callback_query(F.data.regexp(r"(?:done|page):[0-9]{1,19}\Z"))
+    @dispatcher.callback_query(F.data.regexp(r"(?:done|done2|page):[0-9]{1,19}\Z"))
     async def list_action(callback: CallbackQuery) -> None:
         message, data = callback.message, callback.data
         if not isinstance(message, Message) or data is None:
@@ -349,6 +336,9 @@ def create_dispatcher(
         action, value = data.split(":", 1)
         index = int(value)
         if action == "done":
+            await callback.answer("Boss, nút này đã cũ. Em đã mở lại danh sách hiện tại.")
+            page = 0
+        elif action == "done2":
             if 0 < index <= 2**63 - 1:
                 title, changed = store.complete(index)
             else:
@@ -417,8 +407,12 @@ async def run(settings: Settings, *, background: bool = False) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Chạy bot Telegram Karen.")
-    parser.add_argument("--background", action="store_true", help="Ghi nhật ký vào data/karen.log và chờ kết nối Telegram.")
+    parser = argparse.ArgumentParser(description="Run the Karen Telegram bot.")
+    parser.add_argument(
+        "--background",
+        action="store_true",
+        help="Write logs to data/karen.log and wait for Telegram to become reachable.",
+    )
     args = parser.parse_args()
     load_dotenv(BASE_DIR / ".env", encoding="utf-8-sig")
     token = os.environ.get("KAREN_BOT_TOKEN", "").strip()

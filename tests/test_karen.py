@@ -280,7 +280,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             await self.command("/add Rà PR")
         listing, = await self.command("/list")
         buttons = [row[0].callback_data for row in listing.reply_markup.inline_keyboard]
-        self.assertEqual(buttons, ["done:1", "done:2"])
+        self.assertEqual(buttons, ["done2:1", "done2:2"])
 
         answer, edit = await self.click(buttons[0])
         self.assertIn("Boss", answer.text)
@@ -288,7 +288,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(edit, EditMessageText)
         self.assertEqual(edit.message_id, 50)
         self.assertEqual(edit.text.count("Rà PR"), 1)
-        self.assertEqual(edit.reply_markup.inline_keyboard[0][0].callback_data, "done:2")
+        self.assertEqual(edit.reply_markup.inline_keyboard[0][0].callback_data, "done2:2")
 
         repeat, _ = await self.click(buttons[0], unchanged_edit=True)
         self.assertIn("đã xong", repeat.text)
@@ -300,6 +300,28 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             (2, "Rà PR", "2026-12-14", 0),
         ])
 
+    async def test_old_done_button_cannot_complete_a_replacement_task(self):
+        from tasks import TaskStore
+
+        await self.command("/add Việc cũ")
+        listing, = await self.command("/list")
+        old_button = listing.reply_markup.inline_keyboard[0][0].callback_data
+        TaskStore(self.database).delete(1)
+        self.connect_dispatcher()
+        await self.command("/add Việc mới")
+
+        await self.click(old_button)
+
+        self.assertEqual(len(self.stored_tasks()), 1)
+        self.assertEqual(self.stored_tasks()[0][1:], ("Việc mới", "2026-12-14", 0))
+
+    async def test_legacy_done_button_cannot_complete_a_current_task(self):
+        await self.command("/add Việc hiện tại")
+
+        await self.click("done:1")
+
+        self.assertEqual(self.stored_tasks(), [(1, "Việc hiện tại", "2026-12-14", 0)])
+
     async def test_other_users_and_groups_cannot_read_add_or_complete_tasks(self):
         await self.command("/add Rà PR")
         for user, chat, kind in (
@@ -310,7 +332,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(user=user, chat=chat):
                 self.assertEqual(await self.command("/list", user, chat, kind), [])
                 self.assertEqual(await self.command("/add Thêm trái quyền", user, chat, kind), [])
-                self.assertEqual(await self.click("done:1", user, chat, kind), [])
+                self.assertEqual(await self.click("done2:1", user, chat, kind), [])
         self.assertEqual(self.stored_tasks(), [(1, "Rà PR", "2026-12-14", 0)])
 
     async def test_list_pages_keep_long_unicode_titles_within_telegram_message_limits(self):
@@ -328,7 +350,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(next_page.startswith("page:"))
         _, second = await self.click(next_page)
         self.assertIsInstance(second, EditMessageText)
-        self.assertEqual(second.reply_markup.inline_keyboard[0][0].callback_data, "done:11")
+        self.assertEqual(second.reply_markup.inline_keyboard[0][0].callback_data, "done2:11")
 
     async def test_chat_refreshes_typing_indicator_during_slow_reply_and_cleans_up(self):
         import asyncio
