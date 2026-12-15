@@ -1,7 +1,7 @@
 # Thiết kế: Trợ lý hội thoại tự nhiên cho Karen bằng Gemini API (Cách 3)
 
 **Ngày:** 2026-12-14  
-**Trạng thái:** Đã qua kiểm tra kỹ thuật — chờ chủ dự án phê duyệt  
+**Trạng thái:** Đã triển khai  
 **Phạm vi:** Dự án hoàn chỉnh (Project)
 
 ---
@@ -72,7 +72,7 @@ Các mục đánh dấu **[Đề xuất kỹ thuật]** là quyết định thi�
 ### 5.1. Cấu trúc module
 
 ```
-d:\karen-telegram-bot\
+karen-telegram-bot/
 ├── tasks.py        # Tầng domain & lưu trữ SQLite (tasks + assistant_state)
 ├── assistant.py    # [MỚI] Tầng điều phối AI (Protocol client, Gemini adapter, tool loop, persona)
 ├── karen.py        # Tầng giao tiếp Telegram, cấu hình Settings, secret redaction, lifecycle

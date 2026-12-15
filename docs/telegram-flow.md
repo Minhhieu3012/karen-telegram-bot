@@ -1,6 +1,6 @@
 # Task 01 — Luồng chat của Karen
 
-Ba việc trong hội thoại lấy từ dự án **predictive-lead-prioritization**. Các ngày trong kịch bản dùng giờ Việt Nam.
+Ba việc trong hội thoại dùng làm kịch bản minh họa. Các ngày trong kịch bản dùng giờ Việt Nam.
 
 Gửi `/add <tên việc>` để hẹn việc cho hôm nay hoặc `/add <tên việc> | <YYYY-MM-DD>` để chọn ngày. Gửi `/list` để mở danh sách việc.
 
