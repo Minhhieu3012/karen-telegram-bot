@@ -21,6 +21,7 @@ from tasks import SECTIONS, VIETNAM, Task, TaskStore, parse_iso_date
 
 
 MAX_TOOL_ROUNDS = 5
+MAX_DAILY_EXTRA_ROUNDS = 5
 DEFAULT_GEMINI_TIMEOUT_SECONDS = 30.0
 MAX_SNAPSHOT_TASKS = 50
 
@@ -54,6 +55,24 @@ _MAX_SQLITE_INT = 2**63 - 1
 
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "type": "function", "name": "daily_settings",
+        "description": "Xem hoặc chỉnh bản tin và giờ yên tĩnh. kind=show để xem. "
+                       "morning: value HH:MM. evening: HH:MM hoặc HH:MM open nếu chỉ khi còn việc. "
+                       "quiet: HH:MM HH:MM. Dùng value off để tắt từng mục. Gọi riêng mỗi mục.",
+        "parameters": {"type": "object", "properties": {
+            "kind": {"type": "string", "enum": ["show", "morning", "evening", "quiet"]},
+            "value": {"type": "string"}}, "required": ["kind"]},
+    },
+    {
+        "type": "function", "name": "manage_alert",
+        "description": "Với nhắc đã gửi: dùng list để lấy reminder_id, revision. "
+                       "Dùng later hoãn 15 phút hoặc skip bỏ lần này với đúng cặp mã vừa lấy.",
+        "parameters": {"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["list", "later", "skip"]},
+            "reminder_id": {"type": "integer"}, "revision": {"type": "integer"}},
+            "required": ["action"]},
+    },
     {
         "type": "function", "name": "repeat_task",
         "description": "Tạo lịch lặp theo giờ Việt Nam HH:MM. days là daily hoặc các thứ 2,3,4,5,6,7,CN "
@@ -144,7 +163,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "reschedule_task",
-        "description": "Dời ngày hạn của một công việc đang mở sang ngày mới (YYYY-MM-DD).",
+        "description": "Dời một việc hoặc riêng một kỳ lịch lặp đã hiện trong danh sách sang YYYY-MM-DD. Giữ giờ, không đổi cả chuỗi. Dùng task_id, không dùng series_id.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -236,14 +255,27 @@ def build_system_instruction(today: date, open_tasks: dict[str, list[Task]] | No
         "nếu Boss yêu cầu hành động ngoài khả năng hiện tại (như gửi email, tra web trực tiếp, chạy lệnh máy tính"
         "), hãy nói rõ em chưa được nối công cụ đó và không giả vờ đã thực hiện.\n\n"
         "Đặt nhắc một lần bằng set_reminder, không thêm việc riêng trước. Hỏi lại khi thiếu buổi sáng/tối "
-        "hoặc giờ không rõ. Chỉ xác nhận khi ok, báo mã nhắc và giờ, kèm warning nếu có. Nhắc Boss gửi /start để bật nhận tin. "
+        "hoặc giờ không rõ. Chỉ xác nhận khi ok, báo mã nhắc và giờ, kèm warning nếu có. Ưu tiên trò chuyện, chỉ nêu lệnh khi được hỏi hoặc khi cần khắc phục lỗi. "
         "Dời ngày sẽ dịch cả giờ hạn và nhắc đang chờ. Nếu bị từ chối, hỏi lại. Lịch lặp dùng repeat_task, không tạo thêm nhắc đơn. Dùng list_series trước khi dừng chuỗi.\n"
+        "Mỗi kỳ của lịch lặp đã có trong danh sách việc là một task độc lập. Để dời riêng một kỳ, "
+        "tìm task_id theo tên và ngày trong danh sách việc, gọi reschedule_task ngay khi đủ thông tin. "
+        "Khi được hỏi lần nhắc kế tiếp, dùng đúng 'Lần nhắc tới' trong series_schedule sau khi dời "
+        "hoặc gọi list_series để xem lịch mới nhất. Không tự suy từ giờ lặp hay hội thoại cũ. "
+        "Các kỳ khác giữ nguyên. Không dùng stop_repeat hay tạo lại chuỗi. "
+        "Nếu chưa thấy kỳ đó, kiểm tra list_tasks trước khi hỏi lại. "
+        "Với nhiều yêu cầu độc lập, gọi các công cụ cùng lượt nếu có thể. "
+        "Bản tin sáng, tổng kết tối, giờ yên tĩnh dùng daily_settings, không tạo task. "
+        "Hoãn 15 phút hay bỏ lần vừa nhắc: gọi manage_alert list trước, rồi later hoặc skip đúng lần. "
+        "Không hủy cả chuỗi khi chỉ bỏ một lần. Với yêu cầu mơ hồ, hỏi lại. "
+        "Chỉ báo thành công sau khi công cụ trả ok. Không yêu cầu nhập mã nếu tự tra được.\n"
         "Quy tắc dữ liệu và an toàn bắt buộc:\n"
-        "- Ẩn mã việc khi liệt kê thông thường. Chỉ hiện mã nếu Boss yêu cầu, cần phân biệt việc trùng "
+        "- Ẩn cả mã việc, mã nhắc và mã chuỗi trong danh sách và mọi lời xác nhận kể cả khi dời lịch. "
+        "Dùng tên và thời gian, ví dụ 'Đã dời Họp nhóm sang 15h ngày mai.', không chèn (#123). "
+        "Chỉ hiện mã nếu Boss yêu cầu, cần phân biệt việc trùng "
         "hoặc cần xác nhận xóa.\n"
         "- Không bao giờ tự bịa danh sách công việc hay mã #id.\n"
         "- Nếu danh sách công việc đang mở đã được cung cấp ngay bên dưới và đầy đủ, hãy dùng trực tiếp "
-        "mã #id đó để trả lời hoặc gọi complete_task/reschedule_task/delete_task mà không cần gọi lặp list_tasks. "
+        "mã #id đó nội bộ để gọi complete_task/reschedule_task/delete_task mà không cần gọi lặp list_tasks. "
         "Chỉ gọi list_tasks khi danh sách bị rút gọn hoặc cần kiểm tra lại dữ liệu mới nhất.\n"
         "- Nếu có nhiều công việc cùng khớp mơ hồ, hỏi lại Boss chọn mã #id cụ thể trước khi thao tác.\n"
         "- Quy đổi mọi mốc thời gian tương đối (hôm nay, ngày mai, thứ Sáu tuần này, v.v.) theo ngày giờ Việt Nam "
@@ -364,6 +396,30 @@ class KarenAssistant:
             return {"ok": False, "error": "Tham số công cụ không hợp lệ."}
 
         try:
+            if call.name == "daily_settings":
+                kind, value = args.get("kind"), args.get("value", "")
+                if kind == "show":
+                    return {"ok": True, "settings": briefings.configure(self.store.path, ""),
+                            "quiet": briefings.set_quiet(self.store.path, "")}
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError("Hỏi lại giờ cụ thể hoặc xác nhận tắt.")
+                if kind == "quiet":
+                    settings = briefings.set_quiet(self.store.path, value)
+                elif kind in ("morning", "evening"):
+                    settings = briefings.configure(self.store.path, f"{kind} {value}", self.now())
+                else:
+                    raise ValueError("Chưa rõ loại bản tin.")
+                return {"ok": True, "settings": settings}
+            if call.name == "manage_alert":
+                action = args.get("action")
+                if action == "list":
+                    return {"ok": True, "alerts": reminders.delivered(self.store.path)}
+                rev = args.get("revision")
+                rid = _parse_task_id(args.get("reminder_id"))
+                if action not in ("later", "skip") or type(rev) is not int or not rid:
+                    raise ValueError("Cần xem lại thông báo đã gửi.")
+                changed = reminders.act(self.store.path, rid, rev, action, self.now())
+                return {"ok": changed, "action": action}
             if call.name == "repeat_task":
                 sid = recurrence.start_series(self.store.path, args.get("title"), args.get("clock"),
                                               args.get("days"), self.now())
@@ -437,7 +493,11 @@ class KarenAssistant:
             if status in ("past", "busy"):
                 return {"ok": False, "status": status, "error": "Giờ mới đã qua hoặc đang gửi. Hỏi lại ngày."}
             if status == "updated" and task is not None:
-                return {"ok": True, "status": "updated", "task": _serialize_task(task)}
+                result = {"ok": True, "status": "updated", "task": _serialize_task(task)}
+                schedules = recurrence.series_list(self.store.path, task_id=task_id)
+                if schedules:
+                    result["series_schedule"] = schedules[0]
+                return result
             if status == "already_done" and task is not None:
                 return {"ok": False, "status": "already_done", "task": _serialize_task(task)}
             return {"ok": False, "status": "not_found", "task_id": task_id}
@@ -522,7 +582,10 @@ class KarenAssistant:
             previous_id = saved_previous_id
 
             try:
-                for round_index in range(MAX_TOOL_ROUNDS):
+                # Gemini may serialize independent operations in a single request.
+                changed_ids = set()
+                progress = set()
+                for round_index in range(MAX_TOOL_ROUNDS + MAX_DAILY_EXTRA_ROUNDS):
                     try:
                         response = await invoke(current_input, previous_id)
                     except InteractionError as exc:
@@ -541,14 +604,21 @@ class KarenAssistant:
                             self.store.set_state(STATE_LAST_INTERACTION_ID, response.id)
                         self._prune_expired_pending_deletes(current_turn)
                         text = (response.output_text or "").strip()
+                        if changed_ids and not re.search(r"\b(mã|id|ids)\b|#\d", request):
+                            for task_id in changed_ids:
+                                text = re.sub(rf"[ \t]*\(#{task_id}\)", "", text)
                         return text or FALLBACK_EMPTY_REPLY
 
-                    if round_index == MAX_TOOL_ROUNDS - 1:
+                    budget = MAX_TOOL_ROUNDS + min(len(progress), MAX_DAILY_EXTRA_ROUNDS)
+                    if round_index >= budget - 1:
                         LOGGER.warning(
                             "Vượt quá giới hạn %d vòng gọi công cụ; tạm dừng an toàn.",
-                            MAX_TOOL_ROUNDS,
+                            budget,
                         )
                         self._discard_current_turn_pending_deletes(current_turn)
+                        if progress:
+                            return ("Em đã xử lý một phần yêu cầu rồi tạm dừng để tránh lặp. "
+                                    "Boss có thể hỏi em xem lại lịch và cài đặt hiện tại.")
                         return FALLBACK_LOOP_CAP_REPLY
 
                     current_input = [
@@ -564,6 +634,17 @@ class KarenAssistant:
                         }
                         for call in response.function_calls
                     ]
+                    for call, output in zip(response.function_calls, current_input):
+                        if not output["result"].get("ok"):
+                            continue
+                        if call.name in ("complete_task", "reschedule_task"):
+                            changed_ids.add(int(call.arguments["task_id"]))
+                        if call.name == "daily_settings" and call.arguments.get("kind") != "show":
+                            progress.add((call.name, call.arguments["kind"]))
+                        elif call.name == "stop_repeat":
+                            progress.add((call.name, call.arguments["series_id"]))
+                        elif call.name == "manage_alert" and call.arguments.get("action") != "list":
+                            progress.add((call.name, call.arguments["reminder_id"]))
                     previous_id = response.id or None
             except TimeoutError:
                 LOGGER.warning("Gemini Interactions API quá thời gian chờ sau %.1fs.", self.timeout_seconds)

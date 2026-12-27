@@ -110,6 +110,18 @@ class BriefingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("hoàn thành 0", self.bot.send_message.await_args.kwargs["text"])
         self.assertIsNone(self.bot.send_message.await_args.kwargs["reply_markup"])
 
+    async def test_retime_skipped_not_sent(self):
+        set_quiet(self.path, "21:00 22:00")
+        configure(self.path, "evening 21:00")
+        await self.scan(self.now)
+        self.bot.send_message.assert_not_awaited()
+        configure(self.path, "evening 22:01", self.now)
+        await self.scan(self.now.replace(hour=22, minute=1))
+        self.bot.send_message.assert_awaited_once()
+        configure(self.path, "evening 22:05", self.now)
+        await self.scan(self.now.replace(hour=22, minute=5))
+        self.bot.send_message.assert_awaited_once()
+
     async def test_morning(self):
         configure(self.path, "morning 07:00")
         for i in range(4):

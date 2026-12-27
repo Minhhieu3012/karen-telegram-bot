@@ -318,9 +318,12 @@ def create_dispatcher(
 
     @dispatcher.message(Command("briefing", "quiet"))
     async def preferences(message: Message, command: CommandObject) -> None:
-        fn = briefings.configure if command.command == "briefing" else briefings.set_quiet
+        args = (command.args or "").strip()
         try:
-            text = fn(store.path, (command.args or "").strip())
+            if command.command == "briefing":
+                text = briefings.configure(store.path, args, now())
+            else:
+                text = briefings.set_quiet(store.path, args)
         except ValueError as exc:
             text = str(exc)
         await message.answer(text)

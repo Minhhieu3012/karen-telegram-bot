@@ -72,7 +72,9 @@
 
 ## Kết quả kiểm tra trên nhánh Phase 2
 
-- Đạt 84 kiểm thử cục bộ với Python 3.13, SQLite tạm và client giả. Đã thử luồng Telegram giả lập từ tạo lịch thứ Hai đến hoãn, khởi động lại, hoàn tất và kiểm tra kỳ sau.
+- Đạt 90 kiểm thử cục bộ với Python 3.13, SQLite tạm và client giả. Đã thử luồng Telegram giả lập từ tạo lịch thứ Hai đến hoãn, khởi động lại, hoàn tất và kiểm tra kỳ sau.
 - Kiểm tra nâng cấp từ v1 lên v4 có sao lưu, giữ lời nhắc cũ và không tạo thêm bản sao khi mở lại.
 - Đã kiểm tra ngày trống, ranh giới giờ yên tĩnh, dừng chuỗi trong lúc Telegram giới hạn tốc độ và hiển thị bản tin chưa rõ kết quả gửi.
-- Còn chờ CI và nghiệm thu trên bot thử riêng. Không dùng dữ liệu thật để kiểm thử.
+- Ngày 27/12/2026, đã thử trong chat Telegram riêng với dữ liệu QA. Kiểm tra tạo và dừng lịch, bỏ kỳ, dời riêng, hoãn từ 12:03 đến 12:18 qua nhiều lần khởi động lại, hoàn thành bằng hội thoại và giữ kỳ hôm sau lúc 12:03.
+- Đã nhận bản tin sáng, tổng kết tối, kiểm tra giờ yên tĩnh và đổi giờ bản tin bị bỏ qua. Lúc 17:08 hệ thống ghi nhận bỏ qua tổng kết khi không còn việc đến hạn. Thử cả câu tiếng Việt nhiều ý, nút và lệnh dự phòng.
+- Dùng mốc thời gian giả lập để kiểm tra kỳ thứ Hai tuần sau và tạo các kỳ quá hạn để thử gửi gộp trên Telegram. Còn chờ CI Python 3.11–3.13.

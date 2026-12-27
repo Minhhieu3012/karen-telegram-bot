@@ -41,7 +41,11 @@ See [data design](docs/data-design.md) for restoration notes.
 
 ## Recurring tasks
 
-Use `/repeat daily 08:00 Đọc sách` or `/repeat 2,4,6 08:00 Họp nhóm`
+With Gemini, try “Nhắc mình đọc sách mỗi ngày lúc 8 giờ”, then “Hoãn việc
+đọc sách vừa nhắc thêm 15 phút” or “Bỏ riêng lần này nhé”. Mention the
+task by name if several reminders arrived together.
+
+As a fallback, use `/repeat daily 08:00 Đọc sách` or `/repeat 2,4,6 08:00 Họp nhóm`
 (Monday, Wednesday, Friday). Use CN for Sunday. List series with `/repeat`
 and stop one with `/stoprepeat ID`. Snoozing, skipping, moving or completing
 one occurrence leaves the original cadence intact. Missed occurrences more
@@ -51,7 +55,10 @@ occurrences and keeps history.
 ## Daily Assistant
 
 Briefings are off by default. Send /start in your private chat first.
-All clock times are in Vietnam time.
+All clock times are in Vietnam time. Try “Mỗi sáng lúc 7 giờ cho mình biết
+hôm nay cần làm gì. Tối 9 giờ chỉ tổng kết nếu còn việc” or “Để mình
+yên tĩnh từ 22 giờ đến 7 giờ sáng”. The commands below also work
+without Gemini.
 
 | Command | Effect |
 | --- | --- |

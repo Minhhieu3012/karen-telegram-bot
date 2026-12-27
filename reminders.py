@@ -147,3 +147,14 @@ def act(path: Path, reminder_id: int, revision: int, action: str, now: datetime)
                        (reminder_id,))
             return True
         return False
+
+
+def delivered(path: Path) -> list[dict]:
+    with closing(connect(path)) as db:
+        rows = db.execute("""
+            SELECT r.id,r.revision,t.title,r.fire_utc FROM reminders r JOIN tasks t ON r.task_id=t.id
+            WHERE r.status='sent' AND t.is_done=0 AND t.skipped=0
+            ORDER BY r.fire_utc DESC,r.id DESC LIMIT 20
+        """)
+        return [{"reminder_id": rid, "revision": rev, "title": title, "fire_at": local_time(stamp)}
+                for rid, rev, title, stamp in rows]

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from migrations import connect
-from reminders import _local_datetime, local_time, positive
+from reminders import _local_datetime, positive
 from tasks import VIETNAM
 
 
@@ -87,8 +87,22 @@ def stop_series(path: Path, sid: int) -> bool:
         return True
 
 
-def series_list(path: Path) -> list[str]:
+def series_list(path: Path, *, task_id: int | None = None) -> list[str]:
     with closing(connect(path)) as db:
-        return [f"Chuỗi #{sid} · {title} · {days} · {local_time(stamp)}"
-                for sid, title, days, stamp in db.execute(
-                    "SELECT id,title,days,next_fire FROM series WHERE active ORDER BY next_fire")]
+        result = []
+        for sid, title, days, stamp, pending in db.execute("""
+            SELECT s.id,s.title,s.days,s.next_fire,min(r.fire_utc)
+            FROM series s
+            LEFT JOIN tasks t ON t.series_id=s.id AND t.is_done=0 AND t.skipped=0
+            LEFT JOIN reminders r ON r.task_id=t.id AND r.status='pending'
+            WHERE s.active AND (? IS NULL OR s.id=(SELECT series_id FROM tasks WHERE id=?))
+            GROUP BY s.id ORDER BY s.next_fire
+        """, (task_id, task_id)):
+            # The anchor may already have been moved, cancelled, snoozed or completed.
+            anchor = _local_datetime(stamp)
+            following = next_occurrence(anchor, weekdays_for(days), anchor)
+            upcoming = min(following, _local_datetime(pending)) if pending is not None else following
+            pattern = "Hằng ngày" if days.lower() == "daily" else f"Thứ {days}"
+            result.append(f"Chuỗi #{sid} · {title} · {pattern} {anchor:%H:%M} · "
+                          f"Lần nhắc tới {upcoming:%Y-%m-%d %H:%M}")
+        return result

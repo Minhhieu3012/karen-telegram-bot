@@ -35,6 +35,14 @@ class RepeatTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(listing(self.path))
         self.assertIsNotNone(self.store.get(1))
 
+    def test_series_after_move(self):
+        from recurrence import series_list
+        start_series(self.path, "QA", "08:00", "daily", self.now)
+        self.store.reschedule(1, self.now.date() + timedelta(days=3), self.now)
+        result, = series_list(self.path)
+        self.assertIn("2027-01-06 08:00", result)
+        self.assertNotIn("2027-01-05", result)
+
     async def test_catchup(self):
         start_series(self.path, "Học", "08:00", "daily", self.now - timedelta(minutes=1))
         later = self.now + timedelta(days=4, hours=3)

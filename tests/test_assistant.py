@@ -114,6 +114,86 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("add_task", [tool["name"] for tool in client.calls[0].tools])
         self.assertIsNotNone(self.store.get(1).due_at_utc)
 
+    async def test_completion_hides_internal_id(self):
+        for ask, expected in [("Đã xong QA", "Đã xong QA."), ("Xong QA, cho mình mã", "Đã xong QA (#2).")]:
+            task = self.store.add("QA", self.now.date())
+            client = FakeInteractionClient([
+                InteractionResponse(id="one", output_text="", function_calls=(
+                    FunctionCall(id="a", name="complete_task", arguments={"task_id": task.id}),
+                )),
+                InteractionResponse(id="end", output_text=f"Đã xong QA (#{task.id})."),
+            ])
+            self.assertEqual(await self.make_assistant(client).reply(ask), expected)
+
+    async def test_move_single_occurrence(self):
+        import recurrence
+        import reminders
+        recurrence.start_series(self.database, "QA", "08:00", "daily", self.now)
+        client = FakeInteractionClient([
+            InteractionResponse(id="one", output_text="", function_calls=(
+                FunctionCall(id="a", name="reschedule_task",
+                             arguments={"task_id": 1, "new_due_date": "2026-12-17"}),
+            )),
+            InteractionResponse(id="end", output_text="OK"),
+        ])
+        await self.make_assistant(client).reply("Dời riêng kỳ QA ngày mai sang 17/12")
+        self.assertIn("2026-12-16 08:00", client.calls[1].input[0]["result"]["series_schedule"])
+        self.assertIn("dời riêng", client.calls[0].system_instruction)
+        self.assertIn("Ẩn cả mã việc, mã nhắc và mã chuỗi", client.calls[0].system_instruction)
+        self.assertIn("2026-12-17 08:00", reminders.listing(self.database)[0])
+        self.assertIn("2026-12-16 08:00", recurrence.series_list(self.database)[0])
+
+    async def test_multi_daily_conversation(self):
+        import recurrence
+        for name in ["A", "B", "C"]:
+            recurrence.start_series(self.database, name, "07:00", "daily", self.now)
+        for key in ("brief_morning", "brief_evening", "quiet"):
+            self.store.set_state(key, "22:00 07:00" if key == "quiet" else "07:00")
+        actions = [
+            ("daily_settings", {"kind": kind, "value": "off"})
+            for kind in ("morning", "evening", "quiet")
+        ] + [("list_series", {}), ("stop_repeat", {"series_id": 1}), ("stop_repeat", {"series_id": 2})]
+        client = FakeInteractionClient([
+            InteractionResponse(id=str(i), output_text=None, function_calls=(
+                FunctionCall(id=str(i), name=name, arguments=args),
+            )) for i, (name, args) in enumerate(actions)
+        ] + [InteractionResponse(id="end", output_text="Xong")])
+        reply = await self.make_assistant(client).reply("Tắt cả hai bản tin, giờ yên tĩnh và dừng lịch A, B")
+        self.assertEqual(reply, "Xong")
+        self.assertEqual(len(recurrence.series_list(self.database)), 1)
+        self.assertIn("C", recurrence.series_list(self.database)[0])
+        for key in ("brief_morning", "brief_evening", "quiet"):
+            self.assertIsNone(self.store.get_state(key))
+
+    async def test_daily_conversation(self):
+        from delivery import dispatch_due
+        from unittest.mock import AsyncMock
+        from datetime import timedelta
+        import reminders
+        a = self.make_assistant(FakeInteractionClient([]))
+
+        def call(name, **args):
+            return a._execute_tool(FunctionCall(id="qa", name=name, arguments=args),
+                                   self.now.date(), 1, None)
+
+        self.assertTrue(call("daily_settings", kind="evening", value="21:00 open")["ok"])
+        self.assertTrue(call("daily_settings", kind="quiet", value="22:00 07:00")["ok"])
+        self.assertFalse(call("daily_settings", kind="quiet", value=True)["ok"])
+        self.assertFalse(call("daily_settings", kind="morning", value="off evening")["ok"])
+        self.assertIn("21:00", call("daily_settings", kind="show")["settings"])
+        self.assertTrue(call("daily_settings", kind="evening", value="off")["ok"])
+        self.assertIsNone(self.store.get_state("brief_evening"))
+        self.store.set_state("reminder_owner", "1")
+        reminders.create_reminder(self.database, self.now, title="QA", minutes=1)
+        self.now += timedelta(minutes=1)
+        await dispatch_due(self.database, AsyncMock(), 1, self.now)
+        alert = call("manage_alert", action="list")["alerts"][0]
+        self.assertEqual(alert["title"], "QA")
+        args = dict(reminder_id=alert["reminder_id"], revision=alert["revision"])
+        self.assertTrue(call("manage_alert", action="later", **args)["ok"])
+        self.assertFalse(call("manage_alert", action="skip", **args)["ok"])
+        self.assertIn("15:16", reminders.listing(self.database)[0])
+
     async def test_repeat_instructions(self):
         client = FakeInteractionClient([
             InteractionResponse(id="repeat", output_text="", function_calls=(
@@ -162,7 +242,7 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Thứ Ba", second.system_instruction)
         self.assertIn("15/12/2026", second.system_instruction)
 
-        expected_tools = {"list_tasks", "add_task", "complete_task", "reschedule_task", "delete_task", "set_reminder", "list_reminders", "cancel_reminder", "repeat_task", "list_series", "stop_repeat"}
+        expected_tools = {"list_tasks", "add_task", "complete_task", "reschedule_task", "delete_task", "set_reminder", "list_reminders", "cancel_reminder", "repeat_task", "list_series", "stop_repeat", "daily_settings", "manage_alert"}
         for call in (first, second):
             self.assertEqual({tool["name"] for tool in call.tools}, expected_tools)
             self.assertTrue(all(tool["type"] == "function" for tool in call.tools))
@@ -205,7 +285,7 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
         followup = client.calls[1]
         self.assertEqual(followup.previous_interaction_id, "int_tools_1")
         self.assertTrue(followup.system_instruction)
-        self.assertEqual(len(followup.tools), 11)
+        self.assertEqual(len(followup.tools), 13)
 
         results = followup.input
         self.assertIsInstance(results, list)

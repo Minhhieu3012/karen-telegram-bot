@@ -19,7 +19,7 @@ class Bulletin:
     choices: list[tuple[int, int, str]]
 
 
-def configure(path: Path, args: str) -> str:
+def configure(path: Path, args: str, now: datetime | None = None) -> str:
     store = TaskStore(path)
     if args:
         parts = args.split()
@@ -31,7 +31,17 @@ def configure(path: Path, args: str) -> str:
             store.delete_state("brief_" + kind)
         else:
             parse_clock(clock)
-            store.set_state("brief_" + kind, " ".join(parts[1:]))
+            value = " ".join(parts[1:])
+            key = "brief_" + kind
+            day = (now or datetime.now(VIETNAM)).astimezone(VIETNAM).date()
+            with closing(connect(path)) as db, db:
+                changed = db.execute("""
+                    INSERT INTO assistant_state(key,value) VALUES (?,?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value
+                """, (key, value)).rowcount
+                if changed:
+                    db.execute("DELETE FROM briefings WHERE kind=? AND local_date=? AND status='skipped'",
+                               (kind, day.isoformat()))
     lines = []
     for kind, label in KINDS.items():
         setting = store.get_state("brief_" + kind) or "Tắt"
