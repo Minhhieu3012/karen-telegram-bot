@@ -48,6 +48,24 @@ one occurrence leaves the original cadence intact. Missed occurrences more
 than two hours late share the overdue digest. Stopping cancels pending
 occurrences and keeps history.
 
+## Daily Assistant
+
+Briefings are off by default. Send /start in your private chat first.
+All clock times are in Vietnam time.
+
+| Command | Effect |
+| --- | --- |
+| `/briefing morning 07:00` | Up to three nearest tasks and the overdue count. |
+| `/briefing evening 21:00 open` | Today's completions and remaining work, only when something is due today or overdue. Omit `open` to always receive it. |
+| `/briefing` | Inspect settings. Replace either time with `off` to disable that briefing. |
+| `/quiet 22:00 07:00` | Suppress briefings from 22:00 until 07:00. Explicit alerts still fire. |
+| `/quiet` or `/quiet off` | Inspect or clear quiet hours. |
+
+Briefings are eligible for one hour on the scheduled local day. Skipped
+briefings are not replayed. Only a button press moves a selected task to
+tomorrow. Old buttons expire after a date change. Moving a task shifts its
+pending reminders. Alerts already sent are not recreated.
+
 ## Backend architecture
 
 Telegram updates reach the application through aiogram long polling. Commands write directly to SQLite. Free-text messages go through the assistant, which validates Gemini tool arguments and uses the same storage methods as commands.

@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 from unicodedata import normalize
 
+import briefings
 import recurrence
 import reminders
 from gemini_client import (
@@ -235,7 +236,7 @@ def build_system_instruction(today: date, open_tasks: dict[str, list[Task]] | No
         "nếu Boss yêu cầu hành động ngoài khả năng hiện tại (như gửi email, tra web trực tiếp, chạy lệnh máy tính"
         "), hãy nói rõ em chưa được nối công cụ đó và không giả vờ đã thực hiện.\n\n"
         "Đặt nhắc một lần bằng set_reminder, không thêm việc riêng trước. Hỏi lại khi thiếu buổi sáng/tối "
-        "hoặc giờ không rõ. Chỉ xác nhận khi ok, báo mã nhắc và giờ. Nhắc Boss gửi /start để bật nhận tin. "
+        "hoặc giờ không rõ. Chỉ xác nhận khi ok, báo mã nhắc và giờ, kèm warning nếu có. Nhắc Boss gửi /start để bật nhận tin. "
         "Dời ngày sẽ dịch cả giờ hạn và nhắc đang chờ. Nếu bị từ chối, hỏi lại. Lịch lặp dùng repeat_task, không tạo thêm nhắc đơn. Dùng list_series trước khi dừng chuỗi.\n"
         "Quy tắc dữ liệu và an toàn bắt buộc:\n"
         "- Ẩn mã việc khi liệt kê thông thường. Chỉ hiện mã nếu Boss yêu cầu, cần phân biệt việc trùng "
@@ -366,7 +367,8 @@ class KarenAssistant:
             if call.name == "repeat_task":
                 sid = recurrence.start_series(self.store.path, args.get("title"), args.get("clock"),
                                               args.get("days"), self.now())
-                return {"ok": True, "series_id": sid}
+                return {"ok": True, "series_id": sid,
+                        "warning": briefings.warning(self.store.path, args["clock"])}
             if call.name == "list_series":
                 return {"ok": True, "series": recurrence.series_list(self.store.path)}
             if call.name == "stop_repeat":
@@ -374,7 +376,9 @@ class KarenAssistant:
             if call.name == "set_reminder":
                 if args.keys() - {"task_id", "title", "due_at", "fire_at", "minutes", "before"}:
                     return {"ok": False, "error": "Tham số nhắc không hợp lệ."}
-                return reminders.create_reminder(self.store.path, self.now(), **args)
+                result = reminders.create_reminder(self.store.path, self.now(), **args)
+                result["warning"] = briefings.warning(self.store.path, result["fire_at"][-5:])
+                return result
             if call.name == "list_reminders":
                 return {"ok": True, "reminders": reminders.listing(self.store.path)}
             if call.name == "cancel_reminder":

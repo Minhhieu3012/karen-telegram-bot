@@ -119,3 +119,10 @@ sau đó gửi `/remind 8 2027-01-02 16:30` (thay bằng ngày giờ tương lai
 Xem mã nhắc bằng /reminders và hủy bằng `/cancelreminder 1`.
 Khi có Gemini, thử “Nhắc mình nộp bài trước hạn 30 phút, hạn 17h ngày mai”.
 Dùng /move ID YYYY-MM-DD để dời ngày và các nhắc đang chờ cùng nhau.
+
+## Trợ lý hằng ngày
+
+1. Gửi `/start`, sau đó `/repeat 2 08:00 Họp nhóm`. Thứ Hai tới, bấm **Hoãn 15 phút**. Lần sau vẫn bắt đầu lúc 08:00. Dùng `/repeat` để xem mã chuỗi và `/stoprepeat ID` để dừng.
+2. **Bỏ lần này** bỏ một kỳ của chuỗi. Với lời nhắc đơn, nút này bỏ lời nhắc và giữ việc đang mở.
+3. Bật `/briefing morning 07:00` và `/briefing evening 21:00 open`. Bỏ `open` nếu muốn nhận tổng kết cả ngày trống. Nút dời chỉ áp dụng cho việc đã chọn trong ngày gửi bản tin.
+4. `/quiet 22:00 07:00` chặn bản tin ban đêm. Các lời nhắc đặt giờ rõ ràng vẫn gửi. Xem thiết lập bằng `/briefing`, `/quiet`. Tắt riêng bằng `/briefing evening off`, `/briefing morning off`, `/quiet off`.

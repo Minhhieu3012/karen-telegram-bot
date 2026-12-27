@@ -5,7 +5,7 @@ import os
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from html import escape
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -19,6 +19,7 @@ from aiogram.utils.token import TokenValidationError
 from dotenv import load_dotenv
 
 from delivery import delivery_loop, recover
+import briefings
 import recurrence
 import reminders
 from assistant import KarenAssistant, STATE_LAST_INTERACTION_ID, STATE_PENDING_DELETES
@@ -179,6 +180,9 @@ def render_start(ai_enabled: bool) -> str:
         "<b>Các lệnh nhanh luôn sẵn sàng:</b>",
         "• <code>/add &lt;tên việc&gt;</code> — Thêm việc cho hôm nay",
         "• <code>/add &lt;tên việc&gt; | YYYY-MM-DD</code> — Thêm việc kèm hạn cụ thể",
+        "• /briefing morning 07:00 — Bản tin sáng",
+        "• /briefing evening 21:00 open — Tổng kết tối nếu còn việc, bỏ open để gửi mỗi tối",
+        "• /quiet 22:00 07:00 — Giờ yên tĩnh cho bản tin",
         "• /repeat daily 08:00 Đọc sách — Lặp mỗi ngày hoặc thay daily bằng 2,4,6,CN",
         "• /repeat — Xem các chuỗi · /stoprepeat ID — Dừng chuỗi",
         "• <code>/move 8 YYYY-MM-DD</code> — Dời ngày và nhắc đang chờ",
@@ -294,7 +298,8 @@ def create_dispatcher(
         except ValueError as exc:
             await message.answer(str(exc))
             return
-        await message.answer(f"Đã đặt nhắc #{rid} cho việc #{parts[0]} lúc {parts[1]}. Gửi /start để bật nhận tin.")
+        await message.answer(f"Đã đặt nhắc #{rid} cho việc #{parts[0]} lúc {parts[1]}. Gửi /start để bật nhận tin."
+                             + briefings.warning(store.path, fire.strftime("%H:%M")))
 
     @dispatcher.message(Command("reminders"))
     async def show_reminders(message: Message) -> None:
@@ -310,6 +315,15 @@ def create_dispatcher(
             await message.answer("Ví dụ /cancelreminder 1")
             return
         await message.answer("Đã hủy lời nhắc." if cancelled else "Không tìm thấy lời nhắc đang chờ.")
+
+    @dispatcher.message(Command("briefing", "quiet"))
+    async def preferences(message: Message, command: CommandObject) -> None:
+        fn = briefings.configure if command.command == "briefing" else briefings.set_quiet
+        try:
+            text = fn(store.path, (command.args or "").strip())
+        except ValueError as exc:
+            text = str(exc)
+        await message.answer(text)
 
     @dispatcher.message(Command("repeat"))
     async def repeat(message: Message, command: CommandObject) -> None:
@@ -328,7 +342,8 @@ def create_dispatcher(
         except ValueError as exc:
             await message.answer(str(exc))
             return
-        await message.answer(f"Đã bật chuỗi #{sid} lúc {clock} ({days}). Dùng /repeat để xem lịch.")
+        await message.answer(f"Đã bật chuỗi #{sid} lúc {clock} ({days}). Dùng /repeat để xem lịch."
+                             + briefings.warning(store.path, clock))
 
     @dispatcher.message(Command("stoprepeat"))
     async def stop_repeat(message: Message, command: CommandObject) -> None:
@@ -414,6 +429,22 @@ def create_dispatcher(
         for chunk in split_telegram_message(reply):
             if chunk.strip():
                 await message.answer(chunk, parse_mode=None)
+
+    @dispatcher.callback_query(F.data.regexp(r"tomorrow:\d{1,19}:\d{1,19}:\d{4}-\d{2}-\d{2}\Z"))
+    async def tomorrow(callback: CallbackQuery) -> None:
+        _, tid, rev, day = callback.data.split(":")
+        current = now()
+        today = current.astimezone(VIETNAM).date()
+        if day != today.isoformat() or max(int(tid), int(rev)) >= 2**63:
+            await callback.answer("Bản tin đã hết hạn.")
+            return
+        _, status = store.reschedule(int(tid), today + timedelta(days=1), current, int(rev))
+        if status == "updated":
+            await callback.answer("Đã dời sang ngày mai.")
+        elif status == "past":
+            await callback.answer("Giờ nhắc đã qua. Chọn ngày khác bằng /move nhé.")
+        else:
+            await callback.answer("Việc đã thay đổi hoặc đang gửi. Xem lại /list nhé.")
 
     @dispatcher.callback_query(F.data.regexp(r"alert:\d{1,19}:\d{1,19}:(done|later|skip)\Z"))
     async def alert(callback: CallbackQuery) -> None:

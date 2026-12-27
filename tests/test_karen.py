@@ -102,6 +102,33 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.click(button.callback_data)
         self.assertEqual(self.stored_tasks()[0][-1], 1)
 
+    async def test_daily_controls(self):
+        from delivery import dispatch_due
+        await self.command("/start")
+        for command in ("/quiet 22:00 07:00", "/briefing evening 15:00 open",
+                        "/repeat daily 23:00 Test", "/stoprepeat 1", "/move 1 2027-01-02"):
+            self.assertEqual(await self.command(command, user_id=123), [])
+            self.assertEqual(await self.command(command, chat_type="group"), [])
+        self.assertIn("22:00", (await self.command("/quiet 22:00 07:00"))[0].text)
+        self.assertIn("yên tĩnh", (await self.command("/repeat daily 23:00 Test"))[0].text)
+        self.assertIn("Test", (await self.command("/repeat"))[0].text)
+        await self.command("/stoprepeat 1")
+        await self.command("/add QA")
+        await self.command("/briefing evening 15:00 open")
+        bot = AsyncMock()
+        await dispatch_due(self.database, bot, OWNER_ID, self.now)
+        data = bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+        for key in (data, "alert:1:0:later"):
+            self.assertEqual(await self.click(key, user_id=123), [])
+            self.assertEqual(await self.click(key, chat_type="group"), [])
+        self.assertEqual(self.store.get(2).due_date.day, 14)
+        await self.click(data)
+        self.assertEqual(self.store.get(2).due_date.day, 15)
+        await self.click(data)
+        await self.click("done2:2")
+        self.assertEqual(self.stored_tasks()[-1][-1], 0)
+        self.assertIn("QA", (await self.command("/list"))[0].text)
+
     async def test_clean_list(self):
         await self.command("/add Đóng tiền học phí | 2027-01-16")
         msg, = await self.command("/list")
