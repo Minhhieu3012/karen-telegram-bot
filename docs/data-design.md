@@ -87,3 +87,15 @@ Ba việc đều được thêm trước lần gọi `/list` đầu tiên trong 
 | Gửi `/add` thiếu tên hoặc tên chỉ có khoảng trắng | Karen yêu cầu nhập tên. Số bản ghi giữ nguyên. |
 | Nhập `2026-12-32`, `2026-02-29`, sai định dạng hoặc để trống phần ngày sau dấu phân cách | Karen yêu cầu nhập lại ngày hợp lệ. Số bản ghi giữ nguyên. |
 | Gọi `/list` vào 17:00 UTC ngày 15/12/2026, tức 00:00 ngày 16/12/2026 tại Việt Nam | `:today` là `2026-12-16`. Việc đối chiếu Gate G1 nằm trong **Hôm nay**. |
+
+## Reminder schema v1
+
+Before upgrading an existing v0 task database Karen creates a sibling
+`*.backup.sqlite3`, restores it into memory and checks integrity. Keep the
+backup private. To roll back, stop Karen, preserve the current database and
+restore the backup to a clean location with the old application version.
+Later changes must be reconciled separately.
+
+The migration adds nullable tasks.due_at_utc and reminders keyed by task ID
+with cascading deletion. Times are Unix seconds. due_date stays a Vietnamese
+calendar date. Existing tasks do not acquire reminders automatically.
