@@ -101,6 +101,30 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.command("/private off")
         self.assertFalse(memory.is_private(self.database))
 
+    async def test_unrelated_command_disarms_preview(self):
+        import memory
+        await self.command("/remember tên = An")
+        await self.command("/list")
+        await self.command("đồng ý")
+        self.assertFalse(memory.facts(self.database))
+
+    async def test_local_memory_conversation(self):
+        import memory
+        ai = AsyncMock()
+        ai.reply.return_value = "AI"
+        self.connect_dispatcher(assistant=ai)
+        await self.command("Em nhớ giúp anh mã riêng là 123")
+        await self.command("đồng ý")
+        await self.command("/reset")
+        self.assertIn("123", (await self.command("Mã riêng của anh là gì?"))[0].text)
+        await self.command("Sửa thành 850 nhé")
+        await self.command("đồng ý")
+        self.assertEqual(memory.facts(self.database)[0].value, "850")
+        await self.command("Quên mục đó đi")
+        await self.command("đồng ý")
+        self.assertFalse(memory.facts(self.database))
+        ai.reply.assert_not_awaited()
+
     async def test_memory_guard(self):
         import memory
         preview, = await self.command("Nhớ giúp mình mục tiêu TOEIC 800")

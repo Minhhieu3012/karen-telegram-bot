@@ -19,6 +19,7 @@ With Gemini enabled, try `Mai thêm việc PR` to schedule a task for tomorrow. 
 Try “Karen ơi, nhớ giúp mình mục tiêu TOEIC 800 nhé.” Check the preview
 and reply “Đồng ý” or “Hủy” within ten minutes. Try “Mục tiêu TOEIC của
 mình là gì?”, “Sửa mục tiêu TOEIC thành 850” or “Quên mục tiêu TOEIC đi”.
+Immediately after looking up a fact, try “Sửa thành 850 nhé” or “Quên mục đó đi”.
 These patterns work locally without Gemini. For other wording use
 `/remember name = value`, `/memories`, `/memories name = value` or `/forget name`.
 `/reset` keeps saved facts and clears the pending preview and chat reference.

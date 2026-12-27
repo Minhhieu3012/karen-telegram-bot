@@ -10,6 +10,15 @@ from test_assistant import FakeInteractionClient
 
 
 class PrivacyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_question_does_not_disable_privacy(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tasks.db"
+            TaskStore(path)
+            chat = memory.Dialog(path, 42)
+            chat.handle("Bật chế độ riêng tư", 42, 0)
+            chat.handle("Tắt chế độ riêng tư?", 42, 1)
+            self.assertTrue(memory.is_private(path))
+
     async def test_private_restart(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "tasks.db"

@@ -109,6 +109,7 @@ class Dialog:
     def __init__(self, path: Path, owner: int):
         self.path, self.owner = path, owner
         self.pending: Preview | None = None
+        self.focus_id: int | None = None
 
     def confirm(self, token, user, stamp):
         p = self.pending
@@ -127,31 +128,39 @@ class Dialog:
                 clear_session(db)
                 db.execute("DELETE FROM facts WHERE key=?", (p.key,))
                 return "Mình đã quên mục này trên máy. Dữ liệu đã gửi tới dịch vụ khác không thể thu hồi."
-            _save(db, p.key, p.value, p.share, stamp)
+            self.focus_id = _save(db, p.key, p.value, p.share, stamp)
             return f"Mình đã nhớ {p.key} là {p.value}."
 
     def handle(self, text, user, stamp):
         if user != self.owner:
             return None
-        text = re.sub(r"^karen(?: ơi)?[,\s]+", "", clean(text), flags=re.I)
-        text = re.sub(r"(?: (?:nhé|nha|giúp mình|giúp anh|đi))?[.?!]*$", "", text, flags=re.I)
+        text = clean(text)
+        question = text.endswith("?")
+        literal = text.startswith("/")
+        if not literal:
+            text = re.sub(r"^karen(?: ơi)?[,\s]+", "", text, flags=re.I)
+            text = re.sub(r"^em (?=(?:hãy |ghi nhớ|nhớ |sửa |đổi |cập nhật |quên |bật |tắt ))", "", text, flags=re.I)
+            text = re.sub(r"(?: (?:nhé|nha|giúp mình|giúp anh|đi))?[.?!]*$", "", text, flags=re.I)
         lower = text.casefold()
         if lower in ("đồng ý", "xác nhận", "lưu đi", "đúng rồi", "ừ", "ok", "hủy", "thôi"):
             if not self.pending:
                 return ("Không có ký ức chờ xác nhận.", None) if lower == "xác nhận" else None
+            if question:
+                return "Chưa thay đổi gì. Để xác nhận, hãy trả lời “đồng ý” hoặc “hủy”.", None
             if lower in ("hủy", "thôi"):
                 self.pending = None
                 return "Đã hủy, bộ nhớ không thay đổi.", None
             return self.confirm(self.pending.token, user, stamp), None
         self.pending = None
+        focus, self.focus_id = self.focus_id, None
         command, _, args = text.partition(" ")
         cmd = command.casefold().split("@")[0]
         private = re.fullmatch(r"(bật|tắt|mở) (?:chế độ )?riêng tư(?: giúp (?:anh|mình|tôi))?", lower)
-        if cmd == "/private" or private or "chế độ riêng tư" in lower:
+        if cmd == "/private" or private or (not literal and "chế độ riêng tư" in lower):
             mode = args.lower() if cmd == "/private" else ""
             if private:
                 mode = "off" if private[1] == "tắt" else "on"
-            if mode in ("on", "off"):
+            if not question and mode in ("on", "off"):
                 set_private(self.path, mode == "on")
             return privacy_status(self.path), None
         if cmd in ("/remember", "/memories", "/forget"):
@@ -166,14 +175,22 @@ class Dialog:
             action, args = ("unshare" if m[1] else "share"), m[2]
         elif re.fullmatch(r"(?:(?:bạn|em) )?(?:đang |còn |đã )?nhớ (?:những )?gì(?: về (?:mình|anh|tôi))?|(?:xem|cho (?:mình|anh) xem) (?:bộ nhớ|ký ức)", lower):
             action = "list"
+        elif re.match(r"nhớ (?:nhắc|đặt|báo|gửi) ", lower):
+            return None
+        elif re.fullmatch(r"(?:anh|mình|tôi) thích gì", lower):
+            action, args = "get", "sở thích"
         elif m := re.fullmatch(r"(?:hãy )?(?:ghi nhớ|nhớ|lưu vào bộ nhớ)(?: (?:giúp|cho|hộ) (?:mình|anh|tôi))? (.+)", text, re.I):
-            action, args = "save", m[1]
+            action, args = "save", re.sub(r"^(?:là|rằng) ", "", m[1], flags=re.I)
+            args = re.sub(r"^(?:anh|mình|tôi) thích ", "sở thích = ", args, flags=re.I)
         elif m := re.fullmatch(r"(?:hãy )?(?:quên|xóa khỏi bộ nhớ)(?: (?:giúp|cho) (?:mình|anh|tôi))? (.+)", text, re.I):
             action, args = "forget", m[1]
+        elif focus and (m := re.fullmatch(r"(?:sửa|đổi|cập nhật) (?:thành|lên) (.+)", text, re.I)):
+            action, args = "edit", f"{focus}={m[1]}"
         elif m := re.fullmatch(r"(?:sửa|đổi|cập nhật) (.+?) (?:thành|lên|sang) (.+)", text, re.I):
-            if not any(f.key == m[1].casefold() for f in facts(self.path)):
+            subject = re.sub(r" của (?:mình|anh|tôi)$", "", m[1], flags=re.I)
+            if not any(f.key == subject.casefold() for f in facts(self.path)):
                 return None
-            action, args = "edit", f"{m[1]}={m[2]}"
+            action, args = "edit", f"{subject}={m[2]}"
         elif m := re.fullmatch(r"(.+?)(?: của (?:mình|anh|tôi))? là (?:gì|bao nhiêu)", text, re.I):
             if not any(f.key == m[1].casefold() for f in facts(self.path)):
                 return None
@@ -194,10 +211,15 @@ class Dialog:
             if not 1 <= len(value) <= 500:
                 return HELP, None
         key = args.strip().casefold()
+        if not literal:
+            key = re.sub(r" của (?:mình|anh|tôi)$", "", key)
+        if focus and key in ("mục đó", "mục này", "điều đó") and not literal:
+            key = str(focus)
         item = next((f for f in items if key in (str(f.id), f.key)), None)
         if action != "save" and not item:
             return "Mình chưa tìm thấy mục này. Bạn có thể hỏi “Em nhớ gì về anh?”", None
         if action == "get":
+            self.focus_id = item.id
             return display(item), None
         if not key or len(key) > 80 or (key.isdecimal() and action == "save"):
             return HELP, None

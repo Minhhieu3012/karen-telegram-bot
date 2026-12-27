@@ -65,13 +65,13 @@
 
 ## Nghiệm thu
 
-- [ ] Bổ sung test tích hợp ở `tests/test_karen.py` cho hai trường hợp cuối trong Review Focus với các lệnh và nút mới.
+- [x] Bổ sung test tích hợp ở `tests/test_karen.py` cho hai trường hợp cuối trong Review Focus với các lệnh và nút mới.
 - [ ] Chạy `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` và kiểm tra kết quả OK. Rà thay đổi với CI Python 3.11–3.13.
 - [ ] Thử trên bot riêng. Lưu, /reset, hỏi lại, sửa thành 850 rồi xóa. Kiểm tra payload ở từng bước.
 - [x] Ghi kết quả, cập nhật README và hoàn tất commit kiểm thử tích hợp cùng tài liệu của giai đoạn.
 
 ## Kiểm chứng trên nhánh Phase 3
 
-- Đã dùng SQLite tạm, dispatcher aiogram, Telegram và Gemini giả lập. Đã thử lưu, xem, sửa, xóa, hủy, quyền chia sẻ, đặt lại phiên và chế độ riêng tư. Chưa chạy trên bot Telegram riêng hoặc CI.
+- Đã chạy 105 kiểm thử cục bộ. Đã dùng SQLite tạm, dispatcher aiogram, Telegram và Gemini giả lập. Đã thử lưu, xem, sửa, xóa, hủy, quyền chia sẻ, đặt lại phiên và chế độ riêng tư. Chưa chạy trên bot Telegram riêng hoặc CI.
 - Bản xem trước chỉ ở trong RAM. Khởi động lại sẽ hủy yêu cầu. Khi sửa, quyền chia sẻ trở về cục bộ.
 - Lượt tư vấn có ký ức dùng dữ liệu JSON và không cấp công cụ. Lượt quản lý công việc dùng luồng riêng.

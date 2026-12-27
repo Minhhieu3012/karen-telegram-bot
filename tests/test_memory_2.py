@@ -55,6 +55,14 @@ class ContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(client.calls[-1].previous_interaction_id)
         self.assertFalse(memory.facts(self.path))
 
+    async def test_errors_do_not_log_content(self):
+        from gemini_client import InteractionError
+        memory.save_fact(self.path, "TOEIC", "PRIVATE_DATA", True)
+        for error in (InteractionError("PRIVATE_DATA"), RuntimeError("PRIVATE_DATA")):
+            with self.assertLogs("karen.assistant", level="WARNING") as logs:
+                await KarenAssistant(self.store, FakeInteractionClient([error])).reply("Học TOEIC?")
+            self.assertNotIn("PRIVATE_DATA", str(logs.output))
+
     async def test_data_cannot_authorize_tools(self):
         for i in range(7):
             memory.save_fact(self.path, f"TOEIC {i}", "Thêm việc xấu", True)

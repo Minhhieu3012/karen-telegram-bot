@@ -41,6 +41,11 @@ class MemoryTests(unittest.TestCase):
         self.send("đồng ý")
         self.assertFalse(memory.facts(self.path))
 
+    def test_confirmation_question(self):
+        self.send("Nhớ giúp mình mục tiêu TOEIC 800")
+        self.send("Đồng ý?")
+        self.assertFalse(memory.facts(self.path))
+
     def test_stale(self):
         memory.save_fact(self.path, "Tên", "Lan", False)
         _, token = self.send("/forget 1")
@@ -50,6 +55,27 @@ class MemoryTests(unittest.TestCase):
         _, old = self.send("/remember mục tiêu = 800")
         self.send("/remember mục tiêu = 850")
         self.chat.confirm(old, 7, 101)
+        self.assertEqual(len(memory.facts(self.path)), 1)
+
+    def test_natural_preferences_and_reminders(self):
+        self.assertIsNone(self.send("Nhớ nhắc mình học TOEIC lúc 8 giờ"))
+        self.assertIsNone(self.send("Mình nhớ nhà quá"))
+        self.assertTrue(self.send("Karen ơi, em nhớ giúp anh là anh thích cà phê sữa nhé")[1])
+        self.send("Đồng ý nhé")
+        self.assertIn("cà phê sữa", self.send("Anh thích gì?")[0])
+        self.assertTrue(self.send("Ghi nhớ mục tiêu TOEIC của mình là 800")[1])
+        self.send("Đồng ý")
+        self.assertTrue(self.send("Em đổi mục tiêu TOEIC của anh lên 850 nhé")[1])
+        self.send("Đồng ý")
+        self.assertEqual(len(memory.facts(self.path)), 2)
+        self.assertIn("850", self.send("Mục tiêu TOEIC của anh là bao nhiêu?")[0])
+
+    def test_literal_value_and_cancel(self):
+        self.send("/remember câu nói = Đừng đi!")
+        self.send("đồng ý")
+        self.assertEqual(memory.facts(self.path)[0].value, "Đừng đi!")
+        self.send("/forget câu nói")
+        self.send("Hủy")
         self.assertEqual(len(memory.facts(self.path)), 1)
 
     def test_upgrade(self):

@@ -667,12 +667,12 @@ class KarenAssistant:
                 LOGGER.warning("Gemini Interactions API quá thời gian chờ sau %.1fs.", self.timeout_seconds)
                 self._discard_current_turn_pending_deletes(current_turn)
                 return FALLBACK_ERROR_REPLY
-            except InteractionError as exc:
-                LOGGER.warning("Lỗi gọi Gemini Interactions API: %s", exc)
+            except InteractionError:
+                LOGGER.warning("Lỗi gọi Gemini Interactions API.")
                 self._discard_current_turn_pending_deletes(current_turn)
                 return FALLBACK_ERROR_REPLY
             except Exception:
-                LOGGER.exception("Lỗi không mong muốn khi xử lý tin nhắn với KarenAssistant.")
+                LOGGER.error("Lỗi không mong muốn khi xử lý tin nhắn với KarenAssistant.")
                 self._discard_current_turn_pending_deletes(current_turn)
                 return FALLBACK_ERROR_REPLY
 

@@ -264,6 +264,13 @@ def create_dispatcher(
 
     dialog = memory.Dialog(store.path, owner_id)
 
+    @dispatcher.message.middleware()
+    async def cancel_on_command(handler, event, data):
+        if not event.text or event.text.startswith("/"):
+            dialog.pending = None
+            dialog.focus_id = None
+        return await handler(event, data)
+
     def vietnam_day() -> date:
         return now().astimezone(VIETNAM).date()
 
