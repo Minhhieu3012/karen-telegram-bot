@@ -14,6 +14,29 @@ Karen is a Python backend for a personal task manager on Telegram. In a private 
 
 With Gemini enabled, try `Mai thêm việc PR` to schedule a task for tomorrow. Natural-language requests also support listing, completing, rescheduling and requesting deletion. To authorize a deletion, reply `Xác nhận xóa #ID` when Karen asks, replacing `#ID` with the task number. Telegram replies are in Vietnamese.
 
+## Personal memory
+
+Try “Karen ơi, nhớ giúp mình mục tiêu TOEIC 800 nhé.” Check the preview
+and reply “Đồng ý” or “Hủy” within ten minutes. Try “Mục tiêu TOEIC của
+mình là gì?”, “Sửa mục tiêu TOEIC thành 850” or “Quên mục tiêu TOEIC đi”.
+Immediately after looking up a fact, try “Sửa thành 850 nhé” or “Quên mục đó đi”.
+These patterns work locally without Gemini. For other wording use
+`/remember name = value`, `/memories`, `/memories name = value` or `/forget name`.
+`/reset` keeps saved facts and clears the pending preview and chat reference.
+
+New and edited facts are local by default. Say “Chia sẻ mục tiêu TOEIC với
+Gemini” or “Ngừng chia sẻ mục tiêu TOEIC với Gemini” and confirm.
+Fallback commands are `/memories share name` and `/memories unshare name`.
+Advice requests can include up to five shared facts matched by topic.
+These calls run without tools and do not carry over to future turns.
+
+Say “Bật chế độ riêng tư” or use `/private on` before sending sensitive text.
+Wait for confirmation. Telegram still receives messages. Local commands
+and reminders keep working. “Tắt chế độ riêng tư” or `/private off`
+starts a fresh session without replaying chat. Open tasks can again be sent
+to Gemini, including tasks added while private. Deleting local data cannot
+recall messages, external copies or backups.
+
 ## One-time reminders
 
 Send `/start` once in the owner's private chat after upgrading. This enables
@@ -75,7 +98,7 @@ pending reminders. Alerts already sent are not recreated.
 
 ## Backend architecture
 
-Telegram updates reach the application through aiogram long polling. Commands write directly to SQLite. Free-text messages go through the assistant, which validates Gemini tool arguments and uses the same storage methods as commands.
+Telegram updates reach the application through aiogram long polling. Commands write directly to SQLite. Local memory and privacy requests are handled first. Other free-text messages go through the assistant, which validates Gemini tool arguments and uses the same storage methods as commands.
 
 | Module                                 | Responsibility                                                                          |
 | -------------------------------------- | --------------------------------------------------------------------------------------- |
@@ -87,7 +110,7 @@ Telegram updates reach the application through aiogram long polling. Commands wr
 - Access is restricted to the configured Telegram account in a private chat.
 - SQLite persists tasks and assistant state across restarts. Completing a task twice leaves it complete.
 - `/add`, `/list` and completion buttons stay available when Gemini is disabled or unavailable.
-- When Gemini is enabled, Karen sends the conversation input and a snapshot of open tasks to Gemini.
+- When Gemini is enabled and private mode is off, AI chat sends the conversation input and a snapshot of open tasks to Gemini.
 
 ## Run locally
 
