@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 from unicodedata import normalize
 
+import recurrence
 import reminders
 from gemini_client import (
     DEFAULT_GEMINI_MODEL,
@@ -52,6 +53,23 @@ _MAX_SQLITE_INT = 2**63 - 1
 
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "type": "function", "name": "repeat_task",
+        "description": "Tạo lịch lặp theo giờ Việt Nam HH:MM. days là daily hoặc các thứ 2,3,4,5,6,7,CN "
+                       "phân cách bằng dấu phẩy, ví dụ thứ Hai và thứ Tư là 2,4.",
+        "parameters": {"type": "object", "properties": {
+            "title": {"type": "string"}, "clock": {"type": "string"}, "days": {"type": "string"},
+        }, "required": ["title", "clock", "days"]},
+    },
+    {
+        "type": "function", "name": "list_series", "description": "Xem chuỗi lịch lặp đang bật.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+    {
+        "type": "function", "name": "stop_repeat", "description": "Dừng toàn bộ chuỗi khi được yêu cầu rõ.",
+        "parameters": {"type": "object", "properties": {"series_id": {"type": "integer"}},
+                       "required": ["series_id"]},
+    },
     {
         "type": "function", "name": "set_reminder",
         "description": "Đặt nhắc cho task_id có sẵn hoặc tạo việc mới bằng title cùng due_at tùy chọn. "
@@ -218,7 +236,7 @@ def build_system_instruction(today: date, open_tasks: dict[str, list[Task]] | No
         "), hãy nói rõ em chưa được nối công cụ đó và không giả vờ đã thực hiện.\n\n"
         "Đặt nhắc một lần bằng set_reminder, không thêm việc riêng trước. Hỏi lại khi thiếu buổi sáng/tối "
         "hoặc giờ không rõ. Chỉ xác nhận khi ok, báo mã nhắc và giờ. Nhắc Boss gửi /start để bật nhận tin. "
-        "Dời ngày sẽ dịch cả giờ hạn và nhắc đang chờ. Nếu bị từ chối, hỏi lại. Chưa hỗ trợ lặp.\n"
+        "Dời ngày sẽ dịch cả giờ hạn và nhắc đang chờ. Nếu bị từ chối, hỏi lại. Lịch lặp dùng repeat_task, không tạo thêm nhắc đơn. Dùng list_series trước khi dừng chuỗi.\n"
         "Quy tắc dữ liệu và an toàn bắt buộc:\n"
         "- Ẩn mã việc khi liệt kê thông thường. Chỉ hiện mã nếu Boss yêu cầu, cần phân biệt việc trùng "
         "hoặc cần xác nhận xóa.\n"
@@ -345,6 +363,14 @@ class KarenAssistant:
             return {"ok": False, "error": "Tham số công cụ không hợp lệ."}
 
         try:
+            if call.name == "repeat_task":
+                sid = recurrence.start_series(self.store.path, args.get("title"), args.get("clock"),
+                                              args.get("days"), self.now())
+                return {"ok": True, "series_id": sid}
+            if call.name == "list_series":
+                return {"ok": True, "series": recurrence.series_list(self.store.path)}
+            if call.name == "stop_repeat":
+                return {"ok": recurrence.stop_series(self.store.path, args.get("series_id"))}
             if call.name == "set_reminder":
                 if args.keys() - {"task_id", "title", "due_at", "fire_at", "minutes", "before"}:
                     return {"ok": False, "error": "Tham số nhắc không hợp lệ."}

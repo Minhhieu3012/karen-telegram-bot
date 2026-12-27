@@ -130,7 +130,7 @@ class TaskStore:
                            ELSE 'Sắp tới'
                        END AS section
                 FROM tasks
-                WHERE is_done = 0
+                WHERE is_done = 0 AND skipped=0
                 ORDER BY due_date, id
                 """,
                 {"today": today.isoformat()},
@@ -148,7 +148,7 @@ class TaskStore:
         stamp = int((now or datetime.now(timezone.utc)).timestamp())
         with closing(connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT id,title,due_date,due_at_utc,revision,is_done FROM tasks WHERE id=?",
+            row = db.execute("SELECT id,title,due_date,due_at_utc,revision,is_done OR skipped FROM tasks WHERE id=?",
                              (task_id,)).fetchone()
             if not row:
                 return None, "not_found"
@@ -212,7 +212,7 @@ class TaskStore:
 
 def complete_in(db, task_id: int, now: datetime, revision: int | None = None) -> tuple[str | None, bool]:
     row = db.execute(
-        "UPDATE tasks SET is_done=1,completed_at_utc=? WHERE id=? AND is_done=0 "
+        "UPDATE tasks SET is_done=1,completed_at_utc=? WHERE id=? AND is_done=0 AND skipped=0 "
         "AND (? IS NULL OR revision=?) RETURNING title",
         (int(now.timestamp()), task_id, revision, revision),
     ).fetchone()

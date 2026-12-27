@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 
 
-VERSION = 2
+VERSION = 3
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -35,6 +35,21 @@ def migrate(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE tasks ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
         db.execute("ALTER TABLE tasks ADD COLUMN completed_at_utc INTEGER")
         db.execute("PRAGMA user_version = 2")
+    if version < 3:
+        db.execute("""
+            CREATE TABLE series (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                days TEXT NOT NULL,
+                next_fire INTEGER NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
+            ) STRICT
+        """)
+        db.execute("ALTER TABLE tasks ADD COLUMN series_id INTEGER REFERENCES series(id)")
+        db.execute("ALTER TABLE tasks ADD COLUMN local_date TEXT")
+        db.execute("ALTER TABLE tasks ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0 CHECK(skipped IN (0,1))")
+        db.execute("CREATE UNIQUE INDEX occurrence ON tasks(series_id,local_date)")
+        db.execute("PRAGMA user_version = 3")
 
 
 def _v1(db: sqlite3.Connection) -> None:

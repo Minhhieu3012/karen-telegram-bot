@@ -39,6 +39,15 @@ Karen does not automatically resend uncertain alerts.
 The first upgrade backs up an existing database next to the original.
 See [data design](docs/data-design.md) for restoration notes.
 
+## Recurring tasks
+
+Use `/repeat daily 08:00 Đọc sách` or `/repeat 2,4,6 08:00 Họp nhóm`
+(Monday, Wednesday, Friday). Use CN for Sunday. List series with `/repeat`
+and stop one with `/stoprepeat ID`. Snoozing, skipping, moving or completing
+one occurrence leaves the original cadence intact. Missed occurrences more
+than two hours late share the overdue digest. Stopping cancels pending
+occurrences and keeps history.
+
 ## Backend architecture
 
 Telegram updates reach the application through aiogram long polling. Commands write directly to SQLite. Free-text messages go through the assistant, which validates Gemini tool arguments and uses the same storage methods as commands.

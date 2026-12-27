@@ -151,7 +151,7 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Thứ Ba", second.system_instruction)
         self.assertIn("15/12/2026", second.system_instruction)
 
-        expected_tools = {"list_tasks", "add_task", "complete_task", "reschedule_task", "delete_task", "set_reminder", "list_reminders", "cancel_reminder"}
+        expected_tools = {"list_tasks", "add_task", "complete_task", "reschedule_task", "delete_task", "set_reminder", "list_reminders", "cancel_reminder", "repeat_task", "list_series", "stop_repeat"}
         for call in (first, second):
             self.assertEqual({tool["name"] for tool in call.tools}, expected_tools)
             self.assertTrue(all(tool["type"] == "function" for tool in call.tools))
@@ -194,7 +194,7 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
         followup = client.calls[1]
         self.assertEqual(followup.previous_interaction_id, "int_tools_1")
         self.assertTrue(followup.system_instruction)
-        self.assertEqual(len(followup.tools), 8)
+        self.assertEqual(len(followup.tools), 11)
 
         results = followup.input
         self.assertIsInstance(results, list)

@@ -19,6 +19,7 @@ from aiogram.utils.token import TokenValidationError
 from dotenv import load_dotenv
 
 from delivery import delivery_loop, recover
+import recurrence
 import reminders
 from assistant import KarenAssistant, STATE_LAST_INTERACTION_ID, STATE_PENDING_DELETES
 from gemini_client import (
@@ -178,6 +179,8 @@ def render_start(ai_enabled: bool) -> str:
         "<b>Các lệnh nhanh luôn sẵn sàng:</b>",
         "• <code>/add &lt;tên việc&gt;</code> — Thêm việc cho hôm nay",
         "• <code>/add &lt;tên việc&gt; | YYYY-MM-DD</code> — Thêm việc kèm hạn cụ thể",
+        "• /repeat daily 08:00 Đọc sách — Lặp mỗi ngày hoặc thay daily bằng 2,4,6,CN",
+        "• /repeat — Xem các chuỗi · /stoprepeat ID — Dừng chuỗi",
         "• <code>/move 8 YYYY-MM-DD</code> — Dời ngày và nhắc đang chờ",
         "• <code>/list ids</code> — Xem mã việc để đặt nhắc",
         "• <code>/remind 8 2027-01-02 16:30</code> — Nhắc việc #8 theo giờ Việt Nam",
@@ -307,6 +310,34 @@ def create_dispatcher(
             await message.answer("Ví dụ /cancelreminder 1")
             return
         await message.answer("Đã hủy lời nhắc." if cancelled else "Không tìm thấy lời nhắc đang chờ.")
+
+    @dispatcher.message(Command("repeat"))
+    async def repeat(message: Message, command: CommandObject) -> None:
+        if not command.args:
+            text = "\n".join(recurrence.series_list(store.path)) or "Chưa có lịch lặp. Ví dụ /repeat daily 08:00 Đọc"
+            for chunk in split_telegram_message(text):
+                await message.answer(chunk)
+            return
+        parts = command.args.split(maxsplit=2)
+        if len(parts) != 3:
+            await message.answer("Ví dụ /repeat 2,4,6 08:00 Họp nhóm")
+            return
+        days, clock, title = parts
+        try:
+            sid = recurrence.start_series(store.path, title, clock, days, now())
+        except ValueError as exc:
+            await message.answer(str(exc))
+            return
+        await message.answer(f"Đã bật chuỗi #{sid} lúc {clock} ({days}). Dùng /repeat để xem lịch.")
+
+    @dispatcher.message(Command("stoprepeat"))
+    async def stop_repeat(message: Message, command: CommandObject) -> None:
+        try:
+            stopped = recurrence.stop_series(store.path, int(command.args or ""))
+        except ValueError:
+            await message.answer("Dùng /stoprepeat ID với mã chuỗi từ /repeat.")
+            return
+        await message.answer("Đã dừng chuỗi." if stopped else "Không tìm thấy chuỗi đang bật.")
 
     @dispatcher.message(Command("move"))
     async def move(message: Message, command: CommandObject) -> None:

@@ -12,6 +12,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from migrations import connect
 from reminders import local_time
+from recurrence import advance
 
 LOGGER = logging.getLogger(__name__)
 INTERVAL = 15
@@ -38,7 +39,7 @@ def _claim(path: Path, owner_id: int, stamp: int) -> list[sqlite3.Row]:
         rows = db.execute("""
             SELECT r.id, r.task_id, r.revision, r.fire_utc, t.title, t.due_at_utc
             FROM reminders r JOIN tasks t ON t.id=r.task_id
-            WHERE r.status='pending' AND r.fire_utc<=? AND r.retry_utc<=? AND t.is_done=0
+            WHERE r.status='pending' AND r.fire_utc<=? AND r.retry_utc<=? AND t.is_done=0 AND t.skipped=0
             ORDER BY r.fire_utc,r.id
         """, (stamp, stamp))
         batch = []
@@ -91,6 +92,7 @@ def _message(batch: list[sqlite3.Row], stamp: int) -> tuple[str, InlineKeyboardM
 async def dispatch_due(path: Path, bot: Bot, owner_id: int, now: datetime) -> int:
     started = time.monotonic()
     stamp = int(now.timestamp())
+    await asyncio.to_thread(advance, path, now)
     sent = 0
     while batch := await asyncio.to_thread(_claim, path, owner_id, stamp):
         text, keyboard = _message(batch, stamp)
