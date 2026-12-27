@@ -1,0 +1,119 @@
+import asyncio
+import logging
+import sqlite3
+import time
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+
+from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from migrations import connect
+from reminders import local_time
+
+LOGGER = logging.getLogger(__name__)
+INTERVAL = 15
+LATE_AFTER = 7200
+
+
+def recover(path: Path) -> None:
+    """Only run at startup, before the single delivery worker begins."""
+    with closing(connect(path)) as db, db:
+        db.execute("UPDATE reminders SET status='uncertain' WHERE status='sending'")
+
+
+def _claim(path: Path, owner_id: int, stamp: int) -> list[sqlite3.Row]:
+    with closing(connect(path)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("SELECT 1 FROM assistant_state WHERE key='reminder_owner' AND value=?",
+                          (str(owner_id),)).fetchone():
+            return []
+        cooldown = db.execute("SELECT value FROM assistant_state WHERE key='reminder_retry_after'").fetchone()
+        if cooldown and stamp < int(cooldown[0]):
+            return []
+        # Claim either the overdue digest or one regular alert. Release the lock before Telegram I/O.
+        rows = db.execute("""
+            SELECT r.id, r.task_id, r.fire_utc, t.title, t.due_at_utc
+            FROM reminders r JOIN tasks t ON t.id=r.task_id
+            WHERE r.status='pending' AND r.fire_utc<=? AND r.retry_utc<=? AND t.is_done=0
+            ORDER BY r.fire_utc,r.id
+        """, (stamp, stamp))
+        batch = []
+        for row in rows:
+            if row["fire_utc"] > stamp - LATE_AFTER:
+                if not batch:
+                    batch.append(row)
+                break
+            batch.append(row)
+        db.executemany("""
+            UPDATE reminders SET status='sending', attempts=attempts+1
+            WHERE id=? AND status='pending'
+        """, [(r["id"],) for r in batch])
+        return batch
+
+
+def _finish(path: Path, batch: list[sqlite3.Row], status: str, retry_at: int) -> None:
+    with closing(connect(path)) as db, db:
+        if retry_at:
+            db.execute("INSERT OR REPLACE INTO assistant_state(key,value) VALUES ('reminder_retry_after',?)",
+                       (str(retry_at),))
+        db.executemany("""
+            UPDATE reminders SET status=CASE WHEN ?='pending' AND attempts>=4 THEN 'failed' ELSE ? END,
+                retry_utc=? WHERE id=? AND status='sending'
+        """, [(status, status, retry_at, r["id"]) for r in batch])
+
+
+def _message(batch: list[sqlite3.Row], stamp: int) -> tuple[str, InlineKeyboardMarkup | None]:
+    first = batch[0]
+    late = first["fire_utc"] <= stamp - LATE_AFTER
+    lines = [f"Có {len(batch)} lời nhắc đã trễ từ 2 giờ." if late else "🔔 Karen nhắc Boss"]
+    for row in batch[:15]:
+        title = " ".join(row["title"].split())[:85 if late else 1000]
+        lines.append(f"{local_time(row['fire_utc'])} · {title}")
+        if not late and row["due_at_utc"] is not None:
+            lines.append(f"Hạn {local_time(row['due_at_utc'])}")
+    if len(batch) > 15:
+        lines.append(f"Còn {len(batch)-15} lời nhắc khác. Xem các việc đang mở qua /list.")
+    keyboard = None
+    if len(batch) == 1:
+        button = InlineKeyboardButton(text="Xong", callback_data=f"done2:{first['task_id']}")
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[button]])
+    return "\n".join(lines), keyboard
+
+
+async def dispatch_due(path: Path, bot: Bot, owner_id: int, now: datetime) -> int:
+    started = time.monotonic()
+    stamp = int(now.timestamp())
+    sent = 0
+    while batch := await asyncio.to_thread(_claim, path, owner_id, stamp):
+        text, keyboard = _message(batch, stamp)
+        retry_at = 0
+        try:
+            await bot.send_message(chat_id=owner_id, text=text, reply_markup=keyboard, parse_mode=None)
+        except TelegramRetryAfter as exc:
+            status = "pending"
+            retry_at = stamp + int(time.monotonic() - started) + max(INTERVAL, exc.retry_after)
+        except (TelegramBadRequest, TelegramForbiddenError):
+            status = "failed"
+        except Exception as exc:
+            LOGGER.warning("Reminder delivery uncertain (%s)", type(exc).__name__)
+            status = "uncertain"
+        else:
+            status = "sent"
+            sent += len(batch)
+        await asyncio.to_thread(_finish, path, batch, status, retry_at)
+        if retry_at:
+            break
+    return sent
+
+
+async def delivery_loop(path: Path, bot: Bot, owner_id: int) -> None:
+    while True:
+        try:
+            await dispatch_due(path, bot, owner_id, datetime.now(timezone.utc))
+        except Exception as exc:
+            LOGGER.error("Reminder scan failed (%s)", type(exc).__name__)
+        await asyncio.sleep(INTERVAL)

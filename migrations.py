@@ -1,0 +1,46 @@
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from uuid import uuid4
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA foreign_keys = ON")
+    return db
+
+
+def backup_before_upgrade(db: sqlite3.Connection, path: Path) -> None:
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version > 1:
+        raise RuntimeError("Database newer than this version of Karen")
+    if version or not db.execute("SELECT 1 FROM sqlite_master WHERE name='tasks'").fetchone():
+        return
+    backup = path.with_name(f"{path.stem}-{uuid4().hex}.backup.sqlite3")
+    with closing(connect(backup)) as target, closing(sqlite3.connect(":memory:")) as restored:
+        db.backup(target)
+        target.backup(restored)
+        if restored.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise RuntimeError("Backup verification failed")
+
+
+def migrate(db: sqlite3.Connection) -> None:
+    if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+        return
+    db.execute("ALTER TABLE tasks ADD COLUMN due_at_utc INTEGER")
+    db.execute("""
+        CREATE TABLE reminders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+            fire_utc INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK(status IN ('pending','sending','sent','cancelled','failed','uncertain')),
+            revision INTEGER NOT NULL DEFAULT 0,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            retry_utc INTEGER NOT NULL DEFAULT 0
+        ) STRICT
+    """)
+    db.execute("CREATE INDEX due_queue ON reminders(status, fire_utc)")
+    db.execute("CREATE UNIQUE INDEX active_time ON reminders(task_id, fire_utc) "
+               "WHERE status IN ('pending','sending')")
+    db.execute("PRAGMA user_version = 1")

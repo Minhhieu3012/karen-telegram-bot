@@ -83,6 +83,50 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(self.database)) as db:
             return db.execute("SELECT id, title, due_date, is_done FROM tasks ORDER BY id").fetchall()
 
+    async def test_start_enables_delivery(self):
+        from delivery import dispatch_due, recover
+        from datetime import timedelta
+        await self.command("/start", user_id=OWNER_ID + 1)
+        self.assertIsNone(self.store.get_state("reminder_owner"))
+        await self.command("/start")
+        await self.command("/add Test")
+        await self.command("/remind 1 2029-01-01 15:00")
+        self.connect_dispatcher()
+        recover(self.database)
+        bot = AsyncMock()
+        now = datetime(2029, 1, 1, 8, tzinfo=timezone.utc)
+        for moment in (now, now + timedelta(seconds=15)):
+            await dispatch_due(self.database, bot, OWNER_ID, moment)
+        bot.send_message.assert_awaited_once()
+        button = bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+        await self.click(button.callback_data)
+        self.assertEqual(self.stored_tasks()[0][-1], 1)
+
+    async def test_clean_list(self):
+        await self.command("/add Đóng tiền học phí | 2027-01-16")
+        msg, = await self.command("/list")
+        self.assertIn("• Đóng tiền học phí · 16/01/2027", msg.text)
+        button = msg.reply_markup.inline_keyboard[0][0]
+        self.assertEqual(button.text, "Xong · Đóng tiền học phí")
+        self.assertEqual(button.callback_data, "done2:1")
+        for i in range(10):
+            await self.command(f"/add Test {i}")
+        ids, = await self.command("/list ids")
+        self.assertIn("#2 Test 0", ids.text)
+        nav = ids.reply_markup.inline_keyboard[-1][-1].callback_data
+        _, second = await self.click(nav)
+        self.assertIn("#1 Đóng tiền học phí", second.text)
+
+    async def test_reminder_commands(self):
+        await self.command("/add Test")
+        for cmd in ("/remind 1 2029-01-01 15:00", "/reminders", "/cancelreminder 1"):
+            self.assertEqual(await self.command(cmd, user_id=OWNER_ID + 1), [])
+            self.assertEqual(await self.command(cmd, chat_type="group"), [])
+        self.assertIn("15:00", (await self.command("/remind 1 2029-01-01 15:00"))[0].text)
+        self.assertIn("Test", (await self.command("/reminders"))[0].text)
+        self.assertIn("Đã hủy", (await self.command("/cancelreminder 1"))[0].text)
+        self.assertIn("Không có", (await self.command("/reminders"))[0].text)
+
     async def test_start_replies_in_the_owners_private_chat(self):
         requests = await self.command("/start")
         self.assertEqual(len(requests), 1)

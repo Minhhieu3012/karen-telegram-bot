@@ -14,6 +14,30 @@ Karen is a Python backend for a personal task manager on Telegram. In a private 
 
 With Gemini enabled, try `Mai thêm việc PR` to schedule a task for tomorrow. Natural-language requests also support listing, completing, rescheduling and requesting deletion. To authorize a deletion, reply `Xác nhận xóa #ID` when Karen asks, replacing `#ID` with the task number. Telegram replies are in Vietnamese.
 
+## One-time reminders
+
+Send `/start` once in the owner's private chat after upgrading. This enables
+delivery for that owner across restarts. Use `/list ids` to find a task ID. The default `/list` hides IDs.
+
+- `/remind 8 2027-01-02 16:30` schedules task #8. Substitute a future
+  date and 24-hour time in Vietnam. Use `/reminders` to check the queue.
+- `/cancelreminder 1` cancels pending reminder #1, keeping its task.
+  Completing a task cancels its pending reminders. Rescheduling a task
+  keeps the reminder at its original time. Cancel and recreate it if needed.
+- With Gemini, try “30 phút nữa nhắc mình kiểm tra email” or “Mai hạn
+  nộp báo cáo lúc 17h, nhắc trước 30 phút”. A new task and its reminder
+  are saved together. Scheduled delivery works without Gemini.
+
+Keep one bot process running and the machine awake. The worker scans every
+15 seconds between passes. After downtime, alerts under two hours late show
+the original time. Older alerts are grouped into one digest. Telegram rate
+limits allow up to three retries. When delivery is ambiguous (including an
+interrupted send), check the chat and `/reminders` before scheduling again.
+Karen does not automatically resend uncertain alerts.
+
+The first upgrade backs up an existing database next to the original.
+See [data design](docs/data-design.md) for restoration notes.
+
 ## Backend architecture
 
 Telegram updates reach the application through aiogram long polling. Commands write directly to SQLite. Free-text messages go through the assistant, which validates Gemini tool arguments and uses the same storage methods as commands.

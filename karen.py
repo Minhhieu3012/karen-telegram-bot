@@ -18,6 +18,8 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from aiogram.utils.token import TokenValidationError
 from dotenv import load_dotenv
 
+from delivery import delivery_loop, recover
+import reminders
 from assistant import KarenAssistant, STATE_LAST_INTERACTION_ID, STATE_PENDING_DELETES
 from gemini_client import (
     DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
@@ -163,6 +165,7 @@ def split_telegram_message(text: str, limit: int = 4096) -> list[str]:
 def render_start(ai_enabled: bool) -> str:
     lines = [
         "Chào Boss, em là Karen. Em sẵn sàng quản lý công việc cho Boss.",
+        "Đã bật nhận lời nhắc trong cuộc trò chuyện này.",
         "",
     ]
     if ai_enabled:
@@ -175,6 +178,10 @@ def render_start(ai_enabled: bool) -> str:
         "<b>Các lệnh nhanh luôn sẵn sàng:</b>",
         "• <code>/add &lt;tên việc&gt;</code> — Thêm việc cho hôm nay",
         "• <code>/add &lt;tên việc&gt; | YYYY-MM-DD</code> — Thêm việc kèm hạn cụ thể",
+        "• <code>/list ids</code> — Xem mã việc để đặt nhắc",
+        "• <code>/remind 8 2027-01-02 16:30</code> — Nhắc việc #8 theo giờ Việt Nam",
+        "• /reminders — Xem lịch nhắc",
+        "• /cancelreminder ID — Hủy theo mã nhắc",
         "• <code>/list</code> — Xem danh sách việc đang mở (Hôm nay, Sắp tới, Còn dang dở)",
         "• Bấm nút <b>Xong</b> trong danh sách để đánh dấu hoàn thành ngay",
         "• <code>/reset</code> — Bắt đầu cuộc trò chuyện mới với em",
@@ -187,7 +194,7 @@ def render_start(ai_enabled: bool) -> str:
     return "\n".join(lines)
 
 
-def render_list(groups: dict[str, list[Task]], page: int = 0) -> tuple[str, InlineKeyboardMarkup | None]:
+def render_list(groups: dict[str, list[Task]], page: int = 0, *, show_ids: bool = False) -> tuple[str, InlineKeyboardMarkup | None]:
     entries = [(section, task) for section, tasks in groups.items() for task in tasks]
     last_page = max(0, (len(entries) - 1) // TASKS_PER_PAGE)
     page = min(page, last_page)
@@ -200,9 +207,12 @@ def render_list(groups: dict[str, list[Task]], page: int = 0) -> tuple[str, Inli
         lines = [f"<b>{section}</b>"]
         for _, task in (entry for entry in shown if entry[0] == section):
             title = " ".join(task.title.split())
-            lines.append(f"• #{task.id} {escape(shorten(title, 180), quote=False)} · {format_date(task.due_date)}")
+            prefix = f"#{task.id} " if show_ids else ""
+            lines.append(f"• {prefix}{escape(shorten(title, 180), quote=False)} · {format_date(task.due_date)}")
+            if task.due_at_utc is not None:
+                lines[-1] += " " + reminders.local_time(task.due_at_utc)[-5:]
             buttons.append([InlineKeyboardButton(
-                text=f"Xong · #{task.id} {shorten(title, 36)}",
+                text=f"Xong · {prefix}{shorten(title, 36)}",
                 callback_data=f"done2:{task.id}",
             )])
         if len(lines) == 1:
@@ -212,10 +222,11 @@ def render_list(groups: dict[str, list[Task]], page: int = 0) -> tuple[str, Inli
     if last_page:
         parts.append(f"Trang {page + 1}/{last_page + 1}")
         navigation = []
+        action = "pageids" if show_ids else "page"
         if page > 0:
-            navigation.append(InlineKeyboardButton(text="‹ Trang trước", callback_data=f"page:{page - 1}"))
+            navigation.append(InlineKeyboardButton(text="‹ Trang trước", callback_data=f"{action}:{page - 1}"))
         if page < last_page:
-            navigation.append(InlineKeyboardButton(text="Trang sau ›", callback_data=f"page:{page + 1}"))
+            navigation.append(InlineKeyboardButton(text="Trang sau ›", callback_data=f"{action}:{page + 1}"))
         buttons.append(navigation)
 
     return "\n\n".join(parts), InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
@@ -245,6 +256,7 @@ def create_dispatcher(
 
     @dispatcher.message(CommandStart())
     async def start(message: Message) -> None:
+        store.set_state("reminder_owner", str(owner_id))
         await message.answer(render_start(ai_enabled=assistant is not None), parse_mode=ParseMode.HTML)
 
     @dispatcher.message(Command("add"))
@@ -266,9 +278,39 @@ def create_dispatcher(
             parse_mode=ParseMode.HTML,
         )
 
+    @dispatcher.message(Command("remind"))
+    async def remind(message: Message, command: CommandObject) -> None:
+        parts = (command.args or "").split(maxsplit=1)
+        if len(parts) != 2 or not parts[0].isascii() or not parts[0].isdigit() or len(parts[0]) > 19:
+            await message.answer("Ví dụ /remind 8 2027-01-02 16:30")
+            return
+        try:
+            fire = reminders.parse_time(parts[1])
+            rid = reminders.schedule(store.path, int(parts[0]), fire, now())
+        except ValueError as exc:
+            await message.answer(str(exc))
+            return
+        await message.answer(f"Đã đặt nhắc #{rid} cho việc #{parts[0]} lúc {parts[1]}. Gửi /start để bật nhận tin.")
+
+    @dispatcher.message(Command("reminders"))
+    async def show_reminders(message: Message) -> None:
+        lines = reminders.listing(store.path)
+        for chunk in split_telegram_message("\n".join(lines) or "Không có lịch nhắc."):
+            await message.answer(chunk)
+
+    @dispatcher.message(Command("cancelreminder"))
+    async def cancel_reminder(message: Message, command: CommandObject) -> None:
+        try:
+            cancelled = reminders.cancel(store.path, int(command.args or ""))
+        except ValueError:
+            await message.answer("Ví dụ /cancelreminder 1")
+            return
+        await message.answer("Đã hủy lời nhắc." if cancelled else "Không tìm thấy lời nhắc đang chờ.")
+
     @dispatcher.message(Command("list"))
-    async def list_tasks(message: Message) -> None:
-        text, keyboard = render_list(store.list_open(vietnam_day()))
+    async def list_tasks(message: Message, command: CommandObject) -> None:
+        show_ids = (command.args or "").strip().lower() == "ids"
+        text, keyboard = render_list(store.list_open(vietnam_day()), show_ids=show_ids)
         await message.answer(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
 
     @dispatcher.message(Command("reset"))
@@ -327,7 +369,7 @@ def create_dispatcher(
             if chunk.strip():
                 await message.answer(chunk, parse_mode=None)
 
-    @dispatcher.callback_query(F.data.regexp(r"(?:done|done2|page):[0-9]{1,19}\Z"))
+    @dispatcher.callback_query(F.data.regexp(r"(?:done|done2|page|pageids):[0-9]{1,19}\Z"))
     async def list_action(callback: CallbackQuery) -> None:
         message, data = callback.message, callback.data
         if not isinstance(message, Message) or data is None:
@@ -354,7 +396,7 @@ def create_dispatcher(
             await callback.answer()
             page = index
 
-        text, keyboard = render_list(store.list_open(vietnam_day()), page)
+        text, keyboard = render_list(store.list_open(vietnam_day()), page, show_ids=action == "pageids")
         try:
             await message.edit_text(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
         except TelegramBadRequest as exc:
@@ -400,7 +442,13 @@ async def run(settings: Settings, *, background: bool = False) -> None:
             LOGGER.info("Đang dùng SQLite tại %s", database)
             if background:
                 await wait_for_telegram(bot)
-            await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
+            recover(database)
+            worker = asyncio.create_task(delivery_loop(database, bot, settings.owner_id))
+            try:
+                await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
     finally:
         if assistant is not None:
             await assistant.aclose()
