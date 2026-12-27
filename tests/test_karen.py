@@ -83,6 +83,47 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(self.database)) as db:
             return db.execute("SELECT id, title, due_date, is_done FROM tasks ORDER BY id").fetchall()
 
+    async def test_private_chat_and_local_memory(self):
+        import memory
+        ai = AsyncMock()
+        self.connect_dispatcher(assistant=ai)
+        await self.command("Karen ơi, bật chế độ riêng tư giúp anh nhé")
+        self.connect_dispatcher(assistant=ai)
+        self.assertIn("riêng tư đang bật", (await self.command("/start"))[0].text)
+        self.assertIn("Telegram", (await self.command("bí mật"))[0].text)
+        await self.command("/add Học")
+        self.assertIn("Học", (await self.command("/list"))[0].text)
+        ai.reply.assert_not_awaited()
+        self.connect_dispatcher()
+        await self.command("/remember tên = Lan")
+        await self.command("Đồng ý")
+        self.assertIn("Lan", (await self.command("/memories"))[0].text)
+        await self.command("/private off")
+        self.assertFalse(memory.is_private(self.database))
+
+    async def test_memory_guard(self):
+        import memory
+        preview, = await self.command("Nhớ giúp mình mục tiêu TOEIC 800")
+        data = preview.reply_markup.inline_keyboard[0][0].callback_data
+        for user, chat, kind in [(77, OWNER_ID, "private"), (OWNER_ID, -42, "group")]:
+            self.assertEqual(await self.click(data, user, chat, kind), [])
+            self.assertEqual(await self.command("đồng ý", user, chat, kind), [])
+            self.assertEqual(await self.command("/private on", user, chat, kind), [])
+        self.assertFalse(memory.facts(self.database))
+        await self.command("/reset")
+        await self.click(data)
+        self.assertFalse(memory.facts(self.database))
+        preview, = await self.command("Nhớ giúp mình mục tiêu TOEIC 800")
+        await self.click(preview.reply_markup.inline_keyboard[0][0].callback_data)
+        await self.command("/reset")
+        self.assertIn("800", (await self.command("Mục tiêu TOEIC của mình là gì?"))[0].text)
+        await self.command("/memories mục tiêu TOEIC = 850")
+        await self.command("đồng ý")
+        self.assertIn("850", (await self.command("/memories"))[0].text)
+        await self.command("/forget mục tiêu TOEIC")
+        await self.command("đồng ý")
+        self.assertFalse(memory.facts(self.database))
+
     async def test_start_enables_delivery(self):
         from delivery import dispatch_due, recover
         from datetime import timedelta
