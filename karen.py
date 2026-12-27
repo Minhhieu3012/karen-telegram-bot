@@ -18,6 +18,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from aiogram.utils.token import TokenValidationError
 from dotenv import load_dotenv
 
+from delivery import delivery_loop, recover
 import reminders
 from assistant import KarenAssistant, STATE_LAST_INTERACTION_ID, STATE_PENDING_DELETES
 from gemini_client import (
@@ -164,6 +165,7 @@ def split_telegram_message(text: str, limit: int = 4096) -> list[str]:
 def render_start(ai_enabled: bool) -> str:
     lines = [
         "Chào Boss, em là Karen. Em sẵn sàng quản lý công việc cho Boss.",
+        "Đã bật nhận lời nhắc trong cuộc trò chuyện này.",
         "",
     ]
     if ai_enabled:
@@ -251,6 +253,7 @@ def create_dispatcher(
 
     @dispatcher.message(CommandStart())
     async def start(message: Message) -> None:
+        store.set_state("reminder_owner", str(owner_id))
         await message.answer(render_start(ai_enabled=assistant is not None), parse_mode=ParseMode.HTML)
 
     @dispatcher.message(Command("add"))
@@ -435,7 +438,13 @@ async def run(settings: Settings, *, background: bool = False) -> None:
             LOGGER.info("Đang dùng SQLite tại %s", database)
             if background:
                 await wait_for_telegram(bot)
-            await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
+            recover(database)
+            worker = asyncio.create_task(delivery_loop(database, bot, settings.owner_id))
+            try:
+                await dispatcher.start_polling(bot, handle_as_tasks=False, close_bot_session=False)
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
     finally:
         if assistant is not None:
             await assistant.aclose()

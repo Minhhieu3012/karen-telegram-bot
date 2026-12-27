@@ -34,6 +34,10 @@ class ReminderTests(unittest.TestCase):
         self.store.complete(r["task_id"])
         self.assertEqual(listing(self.path), [])
 
+    def test_far_future(self):
+        create_reminder(self.path, self.now, title="Future", due_at="9999-01-01 12:00", before=10)
+        self.assertIn("9999-01-01 11:50", listing(self.path)[0])
+
     def test_invalid(self):
         for args in (dict(minutes=True), dict(minutes=-1), dict(minutes=10**30),
                      dict(fire_at="2027-02-31 99:00"), dict(fire_at="2027-01-01 22:00"),

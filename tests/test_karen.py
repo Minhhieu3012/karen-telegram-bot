@@ -83,6 +83,25 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(self.database)) as db:
             return db.execute("SELECT id, title, due_date, is_done FROM tasks ORDER BY id").fetchall()
 
+    async def test_start_enables_delivery(self):
+        from delivery import dispatch_due, recover
+        from datetime import timedelta
+        await self.command("/start", user_id=OWNER_ID + 1)
+        self.assertIsNone(self.store.get_state("reminder_owner"))
+        await self.command("/start")
+        await self.command("/add Test")
+        await self.command("/remind 1 2029-01-01 15:00")
+        self.connect_dispatcher()
+        recover(self.database)
+        bot = AsyncMock()
+        now = datetime(2029, 1, 1, 8, tzinfo=timezone.utc)
+        for moment in (now, now + timedelta(seconds=15)):
+            await dispatch_due(self.database, bot, OWNER_ID, moment)
+        bot.send_message.assert_awaited_once()
+        button = bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+        await self.click(button.callback_data)
+        self.assertEqual(self.stored_tasks()[0][-1], 1)
+
     async def test_reminder_commands(self):
         await self.command("/add Test")
         for cmd in ("/remind 1 2029-01-01 15:00", "/reminders", "/cancelreminder 1"):

@@ -1,6 +1,6 @@
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from migrations import connect
@@ -9,8 +9,14 @@ from tasks import VIETNAM
 FORMAT = "%Y-%m-%d %H:%M"
 
 
+def _local_datetime(seconds: int) -> datetime:
+    # Avoid the narrower platform timestamp range on Windows.
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    return (epoch + timedelta(seconds=seconds)).astimezone(VIETNAM)
+
+
 def local_time(seconds: int) -> str:
-    return datetime.fromtimestamp(seconds, VIETNAM).strftime(FORMAT)
+    return _local_datetime(seconds).strftime(FORMAT)
 
 
 def parse_time(value: str) -> datetime:
@@ -44,7 +50,7 @@ def _deadline(db, task_id: int) -> datetime | None:
                      (positive(task_id),)).fetchone()
     if not row:
         raise ValueError("Không tìm thấy việc đang mở.")
-    return datetime.fromtimestamp(row[0], VIETNAM) if row[0] is not None else None
+    return _local_datetime(row[0]) if row[0] is not None else None
 
 
 def schedule(path: Path, task_id: int, fire: datetime, now: datetime) -> int:
