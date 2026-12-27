@@ -415,6 +415,7 @@ def create_dispatcher(
 
     @dispatcher.message(Command("reset"))
     async def reset_chat(message: Message) -> None:
+        dialog.pending = None
         if assistant is not None:
             await assistant.reset()
         else:

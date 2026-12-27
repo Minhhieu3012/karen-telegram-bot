@@ -1,4 +1,5 @@
 """Owner-only, local memory. No model has access to the write path."""
+import json
 import re
 import secrets
 import time
@@ -29,10 +30,30 @@ def facts(path: Path) -> list[Fact]:
             "SELECT id,key,value,share,revision FROM facts ORDER BY id")]
 
 
+def clear_session(db):
+    db.execute("DELETE FROM assistant_state WHERE key IN ('last_interaction_id','pending_deletes')")
+
+
+def context_for(path: Path, keys: set[str]) -> list[str]:
+    """Match whole topics, never search private values or match generic pronouns."""
+    terms = {clean(k).casefold() for k in keys}
+    with closing(connect(path)) as db:
+        rows = db.execute("SELECT key,value FROM facts WHERE share=1 ORDER BY updated_at_utc DESC,id DESC")
+        matches = []
+        for key, value in rows:
+            words = set(re.findall(r"\w+", key)) - {"của", "mình", "anh", "tôi", "là", "về", "em"}
+            common = words & terms
+            if common and (common == words or any(len(w) >= 4 for w in common)):
+                matches.append((len(common), json.dumps({"key": key, "value": value}, ensure_ascii=False)))
+    matches.sort(key=lambda pair: -pair[0])
+    return [entry for _, entry in matches[:5]]
+
+
 def _save(db, key, value, share, stamp):
     key, value = clean(key).casefold(), clean(value)
     if not 1 <= len(key) <= 80 or not 1 <= len(value) <= 500 or key.isdecimal():
         raise ValueError("Tên mục cần 1–80 ký tự, nội dung 1–500 ký tự.")
+    clear_session(db)
     return db.execute("""
         INSERT INTO facts(key,value,share,updated_at_utc) VALUES(?,?,?,?)
         ON CONFLICT(key) DO UPDATE SET value=excluded.value,share=excluded.share,
@@ -82,6 +103,7 @@ class Dialog:
             if row != expected:
                 return STALE
             if p.value is None:
+                clear_session(db)
                 db.execute("DELETE FROM facts WHERE key=?", (p.key,))
                 return "Mình đã quên mục này trên máy. Dữ liệu đã gửi tới dịch vụ khác không thể thu hồi."
             _save(db, p.key, p.value, p.share, stamp)
@@ -106,7 +128,13 @@ class Dialog:
         if cmd in ("/remember", "/memories", "/forget"):
             action = {"/remember": "save", "/memories": "list", "/forget": "forget"}[cmd]
             if action == "list" and args:
-                action = "edit" if "=" in args else "get"
+                op, _, rest = args.partition(" ")
+                if op in ("share", "unshare"):
+                    action, args = op, rest
+                else:
+                    action = "edit" if "=" in args else "get"
+        elif m := re.fullmatch(r"(?:(ngừng |dừng |không )?chia sẻ) (.+?) với (?:gemini|ai)", text, re.I):
+            action, args = ("unshare" if m[1] else "share"), m[2]
         elif re.fullmatch(r"(?:(?:bạn|em) )?(?:đang |còn |đã )?nhớ (?:những )?gì(?: về (?:mình|anh|tôi))?|(?:xem|cho (?:mình|anh) xem) (?:bộ nhớ|ký ức)", lower):
             action = "list"
         elif m := re.fullmatch(r"(?:hãy )?(?:ghi nhớ|nhớ|lưu vào bộ nhớ)(?: (?:giúp|cho|hộ) (?:mình|anh|tôi))? (.+)", text, re.I):
@@ -145,12 +173,18 @@ class Dialog:
         if not key or len(key) > 80 or (key.isdecimal() and action == "save"):
             return HELP, None
         key = item.key if item else key
+        if action in ("share", "unshare"):
+            value = item.value
         token = secrets.token_hex(12)
-        self.pending = Preview(token, stamp, key, item, value, False)
-        if action == "forget":
+        self.pending = Preview(token, stamp, key, item, value, action == "share")
+        if action == "share":
+            prompt = f"Cho phép gửi {key} · {value} tới Gemini khi liên quan?"
+        elif action == "forget":
             prompt = f"Quên {key} · {item.value} trên máy?"
         else:
             prompt = f"Lưu {key} · {value} chỉ trên máy, không chia sẻ với Gemini?"
             if item:
                 prompt = f"Hiện tại {display(item)}.\n" + prompt
+        if item and item.share and action != "share":
+            prompt += "\nThay đổi này không thu hồi dữ liệu đã gửi."
         return prompt + "\nTrả lời “đồng ý” hoặc “hủy” trong 10 phút.", token
