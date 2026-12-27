@@ -111,8 +111,8 @@ def listing(path: Path) -> list[str]:
     labels = {"pending": "Chờ gửi", "sending": "Đang gửi", "failed": "Lỗi", "uncertain": "Chưa rõ đã gửi"}
     with closing(connect(path)) as db:
         rows = db.execute("""
-            SELECT r.id, task_id, title, fire_utc, status FROM reminders r JOIN tasks t ON t.id=r.task_id
+            SELECT r.id, title, fire_utc, status FROM reminders r JOIN tasks t ON t.id=r.task_id
             WHERE is_done=0 AND status NOT IN ('sent','cancelled') ORDER BY fire_utc,r.id
         """)
-        return [f"Nhắc #{rid} · {local_time(fire)} · {labels[state]} · Việc #{tid} {title}"
-                for rid, tid, title, fire, state in rows]
+        return [f"Nhắc #{rid} · {local_time(fire)} · {labels[state]} · {title}"
+                for rid, title, fire, state in rows]

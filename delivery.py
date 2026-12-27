@@ -72,7 +72,7 @@ def _message(batch: list[sqlite3.Row], stamp: int) -> tuple[str, InlineKeyboardM
     lines = [f"Có {len(batch)} lời nhắc đã trễ từ 2 giờ." if late else "🔔 Karen nhắc Boss"]
     for row in batch[:15]:
         title = " ".join(row["title"].split())[:85 if late else 1000]
-        lines.append(f"{local_time(row['fire_utc'])} · #{row['task_id']} {title}")
+        lines.append(f"{local_time(row['fire_utc'])} · {title}")
         if not late and row["due_at_utc"] is not None:
             lines.append(f"Hạn {local_time(row['due_at_utc'])}")
     if len(batch) > 15:

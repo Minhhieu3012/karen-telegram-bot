@@ -88,7 +88,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "add_task",
-        "description": "Thêm một công việc mới cho Boss vào danh sách.",
+        "description": "Chỉ thêm việc không kèm nhắc. Nếu cần nhắc, dùng set_reminder thay thế.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -220,6 +220,8 @@ def build_system_instruction(today: date, open_tasks: dict[str, list[Task]] | No
         "hoặc giờ không rõ. Chỉ xác nhận khi ok, báo mã nhắc và giờ. Nhắc Boss gửi /start để bật nhận tin. "
         "Dời hạn không tự dời lời nhắc. Chưa hỗ trợ lặp.\n"
         "Quy tắc dữ liệu và an toàn bắt buộc:\n"
+        "- Ẩn mã việc khi liệt kê thông thường. Chỉ hiện mã nếu Boss yêu cầu, cần phân biệt việc trùng "
+        "hoặc cần xác nhận xóa.\n"
         "- Không bao giờ tự bịa danh sách công việc hay mã #id.\n"
         "- Nếu danh sách công việc đang mở đã được cung cấp ngay bên dưới và đầy đủ, hãy dùng trực tiếp "
         "mã #id đó để trả lời hoặc gọi complete_task/reschedule_task/delete_task mà không cần gọi lặp list_tasks. "
@@ -455,6 +457,19 @@ class KarenAssistant:
             system_instruction = build_system_instruction(today, self.store.list_open(today))
             system_instruction += f"\nGiờ Việt Nam hiện tại {current:%H:%M:%S}."
             tools = list(TOOL_DEFINITIONS)
+            # Avoid committing a date-only task before the reminder has been validated.
+            request = normalize("NFC", user_text).casefold()
+            if (re.search(r"\b(nhắc|nhac|remind)\b", request)
+                    and re.search(r"\b(tạo|tao|thêm|them|create|add)\b", request)
+                    and not re.search(r"\b(không|khong|đừng|dung)\s+(cần\s+)?nh[ắa]c\b", request)):
+                tools = [tool for tool in tools if tool["name"] != "add_task"]
+                system_instruction += (
+                    "\nTạo việc mới kèm nhắc trong MỘT lần set_reminder. Không truyền task_id cho việc mới. "
+                    "Ví dụ hạn 17h ngày 2027-01-02, nhắc trước 30 phút: "
+                    '{"title":"Báo cáo","due_at":"2027-01-02 17:00","before":30}. '
+                    "Không truyền thêm fire_at khi có before."
+                )
+            allowed_tools = {tool["name"] for tool in tools}
             current_turn = self._next_turn()
             confirmed_delete = self._confirmed_delete(user_text, current_turn)
             saved_previous_id = self.store.get_state(STATE_LAST_INTERACTION_ID) or None
@@ -509,7 +524,11 @@ class KarenAssistant:
                             "type": "function_result",
                             "call_id": call.id,
                             "name": call.name,
-                            "result": self._execute_tool(call, today, current_turn, confirmed_delete),
+                            "result": (
+                                self._execute_tool(call, today, current_turn, confirmed_delete)
+                                if call.name in allowed_tools
+                                else {"ok": False, "error": "Công cụ không khả dụng trong lượt này."}
+                            ),
                         }
                         for call in response.function_calls
                     ]

@@ -42,6 +42,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.scan(), 0)
         self.bot.send_message.assert_awaited_once()
         self.assertIn("First", self.bot.send_message.await_args.kwargs["text"])
+        self.assertNotIn("#1", self.bot.send_message.await_args.kwargs["text"])
 
     async def test_lost_reply(self):
         create_reminder(self.path, self.now, title="Next", minutes=1)

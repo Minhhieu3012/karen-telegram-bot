@@ -102,6 +102,21 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.click(button.callback_data)
         self.assertEqual(self.stored_tasks()[0][-1], 1)
 
+    async def test_clean_list(self):
+        await self.command("/add Đóng tiền học phí | 2027-01-16")
+        msg, = await self.command("/list")
+        self.assertIn("• Đóng tiền học phí · 16/01/2027", msg.text)
+        button = msg.reply_markup.inline_keyboard[0][0]
+        self.assertEqual(button.text, "Xong · Đóng tiền học phí")
+        self.assertEqual(button.callback_data, "done2:1")
+        for i in range(10):
+            await self.command(f"/add Test {i}")
+        ids, = await self.command("/list ids")
+        self.assertIn("#2 Test 0", ids.text)
+        nav = ids.reply_markup.inline_keyboard[-1][-1].callback_data
+        _, second = await self.click(nav)
+        self.assertIn("#1 Đóng tiền học phí", second.text)
+
     async def test_reminder_commands(self):
         await self.command("/add Test")
         for cmd in ("/remind 1 2029-01-01 15:00", "/reminders", "/cancelreminder 1"):

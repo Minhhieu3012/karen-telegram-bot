@@ -114,7 +114,7 @@ Hôm đó bạn để việc này mở.
 
 ## Nhắc một lần
 
-Gửi /start trong chat riêng để bật nhận tin. Dùng /list để lấy mã việc,
+Gửi /start trong chat riêng để bật nhận tin. Dùng /list ids để lấy mã việc,
 sau đó gửi `/remind 8 2027-01-02 16:30` (thay bằng ngày giờ tương lai).
 Xem mã nhắc bằng /reminders và hủy bằng `/cancelreminder 1`.
 Khi có Gemini, thử “Nhắc mình nộp bài trước hạn 30 phút, hạn 17h ngày mai”.

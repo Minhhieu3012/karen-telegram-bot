@@ -28,6 +28,7 @@ class ReminderTests(unittest.TestCase):
     def test_deadline(self):
         r = create_reminder(self.path, self.now, title="Report", due_at="2027-01-02 17:00", before=30)
         self.assertEqual(r["fire_at"], "2027-01-02 16:30")
+        self.assertNotIn("Việc #", listing(self.path)[0])
         self.assertEqual(self.store.get(r["task_id"]).due_at_utc, int(self.now.timestamp()) + 61800)
         with self.assertRaises(ValueError):
             schedule(self.path, r["task_id"], self.now + timedelta(minutes=1000), self.now)

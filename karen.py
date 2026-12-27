@@ -178,6 +178,7 @@ def render_start(ai_enabled: bool) -> str:
         "<b>Các lệnh nhanh luôn sẵn sàng:</b>",
         "• <code>/add &lt;tên việc&gt;</code> — Thêm việc cho hôm nay",
         "• <code>/add &lt;tên việc&gt; | YYYY-MM-DD</code> — Thêm việc kèm hạn cụ thể",
+        "• <code>/list ids</code> — Xem mã việc để đặt nhắc",
         "• <code>/remind 8 2027-01-02 16:30</code> — Nhắc việc #8 theo giờ Việt Nam",
         "• /reminders — Xem lịch nhắc",
         "• /cancelreminder ID — Hủy theo mã nhắc",
@@ -193,7 +194,7 @@ def render_start(ai_enabled: bool) -> str:
     return "\n".join(lines)
 
 
-def render_list(groups: dict[str, list[Task]], page: int = 0) -> tuple[str, InlineKeyboardMarkup | None]:
+def render_list(groups: dict[str, list[Task]], page: int = 0, *, show_ids: bool = False) -> tuple[str, InlineKeyboardMarkup | None]:
     entries = [(section, task) for section, tasks in groups.items() for task in tasks]
     last_page = max(0, (len(entries) - 1) // TASKS_PER_PAGE)
     page = min(page, last_page)
@@ -206,11 +207,12 @@ def render_list(groups: dict[str, list[Task]], page: int = 0) -> tuple[str, Inli
         lines = [f"<b>{section}</b>"]
         for _, task in (entry for entry in shown if entry[0] == section):
             title = " ".join(task.title.split())
-            lines.append(f"• #{task.id} {escape(shorten(title, 180), quote=False)} · {format_date(task.due_date)}")
+            prefix = f"#{task.id} " if show_ids else ""
+            lines.append(f"• {prefix}{escape(shorten(title, 180), quote=False)} · {format_date(task.due_date)}")
             if task.due_at_utc is not None:
                 lines[-1] += " " + reminders.local_time(task.due_at_utc)[-5:]
             buttons.append([InlineKeyboardButton(
-                text=f"Xong · #{task.id} {shorten(title, 36)}",
+                text=f"Xong · {prefix}{shorten(title, 36)}",
                 callback_data=f"done2:{task.id}",
             )])
         if len(lines) == 1:
@@ -220,10 +222,11 @@ def render_list(groups: dict[str, list[Task]], page: int = 0) -> tuple[str, Inli
     if last_page:
         parts.append(f"Trang {page + 1}/{last_page + 1}")
         navigation = []
+        action = "pageids" if show_ids else "page"
         if page > 0:
-            navigation.append(InlineKeyboardButton(text="‹ Trang trước", callback_data=f"page:{page - 1}"))
+            navigation.append(InlineKeyboardButton(text="‹ Trang trước", callback_data=f"{action}:{page - 1}"))
         if page < last_page:
-            navigation.append(InlineKeyboardButton(text="Trang sau ›", callback_data=f"page:{page + 1}"))
+            navigation.append(InlineKeyboardButton(text="Trang sau ›", callback_data=f"{action}:{page + 1}"))
         buttons.append(navigation)
 
     return "\n\n".join(parts), InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
@@ -305,8 +308,9 @@ def create_dispatcher(
         await message.answer("Đã hủy lời nhắc." if cancelled else "Không tìm thấy lời nhắc đang chờ.")
 
     @dispatcher.message(Command("list"))
-    async def list_tasks(message: Message) -> None:
-        text, keyboard = render_list(store.list_open(vietnam_day()))
+    async def list_tasks(message: Message, command: CommandObject) -> None:
+        show_ids = (command.args or "").strip().lower() == "ids"
+        text, keyboard = render_list(store.list_open(vietnam_day()), show_ids=show_ids)
         await message.answer(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
 
     @dispatcher.message(Command("reset"))
@@ -365,7 +369,7 @@ def create_dispatcher(
             if chunk.strip():
                 await message.answer(chunk, parse_mode=None)
 
-    @dispatcher.callback_query(F.data.regexp(r"(?:done|done2|page):[0-9]{1,19}\Z"))
+    @dispatcher.callback_query(F.data.regexp(r"(?:done|done2|page|pageids):[0-9]{1,19}\Z"))
     async def list_action(callback: CallbackQuery) -> None:
         message, data = callback.message, callback.data
         if not isinstance(message, Message) or data is None:
@@ -392,7 +396,7 @@ def create_dispatcher(
             await callback.answer()
             page = index
 
-        text, keyboard = render_list(store.list_open(vietnam_day()), page)
+        text, keyboard = render_list(store.list_open(vietnam_day()), page, show_ids=action == "pageids")
         try:
             await message.edit_text(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
         except TelegramBadRequest as exc:

@@ -17,7 +17,7 @@ With Gemini enabled, try `Mai thêm việc PR` to schedule a task for tomorrow. 
 ## One-time reminders
 
 Send `/start` once in the owner's private chat after upgrading. This enables
-delivery for that owner across restarts. Use `/list` to find the task ID.
+delivery for that owner across restarts. Use `/list ids` to find a task ID. The default `/list` hides IDs.
 
 - `/remind 8 2027-01-02 16:30` schedules task #8. Substitute a future
   date and 24-hour time in Vietnam. Use `/reminders` to check the queue.

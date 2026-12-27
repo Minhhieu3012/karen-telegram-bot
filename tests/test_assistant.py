@@ -100,6 +100,20 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
             timeout_seconds=timeout_seconds,
         )
 
+    async def test_reminder_atomic_request(self):
+        args = {"title": "QA", "due_at": "2026-12-15 17:00", "before": 30}
+        client = FakeInteractionClient([
+            InteractionResponse(id="one", output_text="", function_calls=(
+                FunctionCall(id="wrong", name="add_task", arguments={"title": "QA"}),
+                FunctionCall(id="right", name="set_reminder", arguments=args),
+            )),
+            InteractionResponse(id="two", output_text="OK"),
+        ])
+        await self.make_assistant(client).reply("Tạo việc QA hạn 17h mai, nhắc trước 30 phút")
+        self.assertIsNone(self.store.get(2))
+        self.assertNotIn("add_task", [tool["name"] for tool in client.calls[0].tools])
+        self.assertIsNotNone(self.store.get(1).due_at_utc)
+
     async def test_reminder_tool(self):
         assistant = self.make_assistant(FakeInteractionClient([]))
         call = FunctionCall(id="a", name="set_reminder", arguments={"title": "PR", "minutes": 30})
