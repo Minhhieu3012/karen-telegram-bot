@@ -18,6 +18,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from aiogram.utils.token import TokenValidationError
 from dotenv import load_dotenv
 
+import reminders
 from assistant import KarenAssistant, STATE_LAST_INTERACTION_ID, STATE_PENDING_DELETES
 from gemini_client import (
     DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
@@ -175,6 +176,9 @@ def render_start(ai_enabled: bool) -> str:
         "<b>Các lệnh nhanh luôn sẵn sàng:</b>",
         "• <code>/add &lt;tên việc&gt;</code> — Thêm việc cho hôm nay",
         "• <code>/add &lt;tên việc&gt; | YYYY-MM-DD</code> — Thêm việc kèm hạn cụ thể",
+        "• <code>/remind 8 2027-01-02 16:30</code> — Nhắc việc #8 theo giờ Việt Nam",
+        "• /reminders — Xem lịch nhắc",
+        "• /cancelreminder ID — Hủy theo mã nhắc",
         "• <code>/list</code> — Xem danh sách việc đang mở (Hôm nay, Sắp tới, Còn dang dở)",
         "• Bấm nút <b>Xong</b> trong danh sách để đánh dấu hoàn thành ngay",
         "• <code>/reset</code> — Bắt đầu cuộc trò chuyện mới với em",
@@ -201,6 +205,8 @@ def render_list(groups: dict[str, list[Task]], page: int = 0) -> tuple[str, Inli
         for _, task in (entry for entry in shown if entry[0] == section):
             title = " ".join(task.title.split())
             lines.append(f"• #{task.id} {escape(shorten(title, 180), quote=False)} · {format_date(task.due_date)}")
+            if task.due_at_utc is not None:
+                lines[-1] += " " + reminders.local_time(task.due_at_utc)[-5:]
             buttons.append([InlineKeyboardButton(
                 text=f"Xong · #{task.id} {shorten(title, 36)}",
                 callback_data=f"done2:{task.id}",
@@ -265,6 +271,35 @@ def create_dispatcher(
             f"Boss, em đã thêm <b>{name}</b> cho {when}.",
             parse_mode=ParseMode.HTML,
         )
+
+    @dispatcher.message(Command("remind"))
+    async def remind(message: Message, command: CommandObject) -> None:
+        parts = (command.args or "").split(maxsplit=1)
+        if len(parts) != 2 or not parts[0].isascii() or not parts[0].isdigit() or len(parts[0]) > 19:
+            await message.answer("Ví dụ /remind 8 2027-01-02 16:30")
+            return
+        try:
+            fire = reminders.parse_time(parts[1])
+            rid = reminders.schedule(store.path, int(parts[0]), fire, now())
+        except ValueError as exc:
+            await message.answer(str(exc))
+            return
+        await message.answer(f"Đã đặt nhắc #{rid} cho việc #{parts[0]} lúc {parts[1]}. Gửi /start để bật nhận tin.")
+
+    @dispatcher.message(Command("reminders"))
+    async def show_reminders(message: Message) -> None:
+        lines = reminders.listing(store.path)
+        for chunk in split_telegram_message("\n".join(lines) or "Không có lịch nhắc."):
+            await message.answer(chunk)
+
+    @dispatcher.message(Command("cancelreminder"))
+    async def cancel_reminder(message: Message, command: CommandObject) -> None:
+        try:
+            cancelled = reminders.cancel(store.path, int(command.args or ""))
+        except ValueError:
+            await message.answer("Ví dụ /cancelreminder 1")
+            return
+        await message.answer("Đã hủy lời nhắc." if cancelled else "Không tìm thấy lời nhắc đang chờ.")
 
     @dispatcher.message(Command("list"))
     async def list_tasks(message: Message) -> None:

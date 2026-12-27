@@ -1,0 +1,112 @@
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from migrations import connect
+from tasks import VIETNAM
+
+FORMAT = "%Y-%m-%d %H:%M"
+
+
+def local_time(seconds: int) -> str:
+    return datetime.fromtimestamp(seconds, VIETNAM).strftime(FORMAT)
+
+
+def parse_time(value: str) -> datetime:
+    try:
+        dt = datetime.strptime(value, FORMAT).replace(tzinfo=VIETNAM)
+        if dt.strftime(FORMAT) == value and dt.year >= 1970:
+            return dt
+    except (TypeError, ValueError):
+        pass
+    raise ValueError("Dùng giờ Việt Nam theo dạng YYYY-MM-DD HH:MM (24 giờ).")
+
+
+def positive(value: int) -> int:
+    if type(value) is not int or not 0 < value < 2**63:
+        raise ValueError("Cần số nguyên dương hợp lệ.")
+    return value
+
+
+def _insert(db, task_id: int, fire: datetime, now: datetime) -> int:
+    if fire.utcoffset() is None or now.utcoffset() is None or int(fire.timestamp()) <= now.timestamp():
+        raise ValueError("Giờ nhắc phải ở tương lai.")
+    try:
+        return db.execute("INSERT INTO reminders(task_id,fire_utc) VALUES (?,?)",
+                          (task_id, int(fire.timestamp()))).lastrowid
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("Không thể đặt nhắc. Kiểm tra lịch trùng.") from exc
+
+
+def _deadline(db, task_id: int) -> datetime | None:
+    row = db.execute("SELECT due_at_utc FROM tasks WHERE id=? AND is_done=0",
+                     (positive(task_id),)).fetchone()
+    if not row:
+        raise ValueError("Không tìm thấy việc đang mở.")
+    return datetime.fromtimestamp(row[0], VIETNAM) if row[0] is not None else None
+
+
+def schedule(path: Path, task_id: int, fire: datetime, now: datetime) -> int:
+    with closing(connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        _deadline(db, task_id)
+        return _insert(db, task_id, fire, now)
+
+
+def create_reminder(path: Path, now: datetime, *, title=None, task_id=None, fire_at=None,
+                    minutes=None, due_at=None, before=None) -> dict:
+    if (title is None) == (task_id is None) or (task_id is not None and due_at is not None):
+        raise ValueError("Chọn ID việc có sẵn hoặc tên việc mới kèm hạn tùy chọn.")
+    if sum(x is not None for x in (fire_at, minutes, before)) != 1:
+        raise ValueError("Chọn một giờ nhắc hoặc một khoảng thời gian.")
+    if now.utcoffset() is None:
+        raise ValueError("Thiếu múi giờ.")
+    with closing(connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if task_id is not None:
+            due = _deadline(db, task_id)
+        else:
+            if not isinstance(title, str) or not title.strip():
+                raise ValueError("Thiếu tên việc.")
+            due = parse_time(due_at) if due_at is not None else None
+            if due and due <= now:
+                raise ValueError("Hạn đã qua.")
+        try:
+            if minutes is not None:
+                fire = now.astimezone(VIETNAM) + timedelta(minutes=positive(minutes))
+            elif before is not None:
+                if not due:
+                    raise ValueError("Cần giờ đến hạn cụ thể.")
+                fire = due - timedelta(minutes=positive(before))
+            else:
+                fire = parse_time(fire_at)
+        except OverflowError as exc:
+            raise ValueError("Khoảng thời gian quá lớn.") from exc
+        if task_id is None:
+            task_id = db.execute(
+                "INSERT INTO tasks(title,due_date,due_at_utc) VALUES (?,?,?)",
+                (title.strip(), (due or fire).date().isoformat(), int(due.timestamp()) if due else None),
+            ).lastrowid
+        rid = _insert(db, task_id, fire, now)
+        return {"ok": True, "task_id": task_id, "reminder_id": rid,
+                "fire_at": fire.strftime(FORMAT), "due_at": due.strftime(FORMAT) if due else None}
+
+
+def cancel(path: Path, rid: int) -> bool:
+    with closing(connect(path)) as db, db:
+        return bool(db.execute(
+            "UPDATE reminders SET status='cancelled', revision=revision+1 WHERE id=? AND status='pending'",
+            (positive(rid),),
+        ).rowcount)
+
+
+def listing(path: Path) -> list[str]:
+    labels = {"pending": "Chờ gửi", "sending": "Đang gửi", "failed": "Lỗi", "uncertain": "Chưa rõ đã gửi"}
+    with closing(connect(path)) as db:
+        rows = db.execute("""
+            SELECT r.id, task_id, title, fire_utc, status FROM reminders r JOIN tasks t ON t.id=r.task_id
+            WHERE is_done=0 AND status NOT IN ('sent','cancelled') ORDER BY fire_utc,r.id
+        """)
+        return [f"Nhắc #{rid} · {local_time(fire)} · {labels[state]} · Việc #{tid} {title}"
+                for rid, tid, title, fire, state in rows]

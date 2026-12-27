@@ -100,6 +100,12 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
             timeout_seconds=timeout_seconds,
         )
 
+    async def test_reminder_tool(self):
+        assistant = self.make_assistant(FakeInteractionClient([]))
+        call = FunctionCall(id="a", name="set_reminder", arguments={"title": "PR", "minutes": 30})
+        result = assistant._execute_tool(call, self.now.date(), 1, None)
+        self.assertEqual(result["fire_at"], "2026-12-14 15:30")
+
     async def test_casual_chat_chains_interaction_id_and_resends_system_instruction_and_tools(self) -> None:
         client = FakeInteractionClient([
             InteractionResponse(id="int_1", output_text="Chào Boss, em đây ạ.", function_calls=()),
@@ -131,7 +137,7 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Thứ Ba", second.system_instruction)
         self.assertIn("15/12/2026", second.system_instruction)
 
-        expected_tools = {"list_tasks", "add_task", "complete_task", "reschedule_task", "delete_task"}
+        expected_tools = {"list_tasks", "add_task", "complete_task", "reschedule_task", "delete_task", "set_reminder", "list_reminders", "cancel_reminder"}
         for call in (first, second):
             self.assertEqual({tool["name"] for tool in call.tools}, expected_tools)
             self.assertTrue(all(tool["type"] == "function" for tool in call.tools))
@@ -174,7 +180,7 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
         followup = client.calls[1]
         self.assertEqual(followup.previous_interaction_id, "int_tools_1")
         self.assertTrue(followup.system_instruction)
-        self.assertEqual(len(followup.tools), 5)
+        self.assertEqual(len(followup.tools), 8)
 
         results = followup.input
         self.assertIsInstance(results, list)

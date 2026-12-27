@@ -83,6 +83,16 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(self.database)) as db:
             return db.execute("SELECT id, title, due_date, is_done FROM tasks ORDER BY id").fetchall()
 
+    async def test_reminder_commands(self):
+        await self.command("/add Test")
+        for cmd in ("/remind 1 2029-01-01 15:00", "/reminders", "/cancelreminder 1"):
+            self.assertEqual(await self.command(cmd, user_id=OWNER_ID + 1), [])
+            self.assertEqual(await self.command(cmd, chat_type="group"), [])
+        self.assertIn("15:00", (await self.command("/remind 1 2029-01-01 15:00"))[0].text)
+        self.assertIn("Test", (await self.command("/reminders"))[0].text)
+        self.assertIn("Đã hủy", (await self.command("/cancelreminder 1"))[0].text)
+        self.assertIn("Không có", (await self.command("/reminders"))[0].text)
+
     async def test_start_replies_in_the_owners_private_chat(self):
         requests = await self.command("/start")
         self.assertEqual(len(requests), 1)

@@ -111,3 +111,11 @@ Hôm đó bạn để việc này mở.
 > **Karen**
 >
 > Bạn nhập tên việc sau `/add` nhé. Ví dụ `/add Rà bảng tổng hợp báo cáo Tuần 7`. Mình chưa thêm việc.
+
+## Nhắc một lần
+
+Gửi /start trong chat riêng để bật nhận tin. Dùng /list để lấy mã việc,
+sau đó gửi `/remind 8 2027-01-02 16:30` (thay bằng ngày giờ tương lai).
+Xem mã nhắc bằng /reminders và hủy bằng `/cancelreminder 1`.
+Khi có Gemini, thử “Nhắc mình nộp bài trước hạn 30 phút, hạn 17h ngày mai”.
+Dời ngày giữ nguyên giờ hạn nhưng chưa dời lời nhắc. Hãy hủy và đặt lại.
