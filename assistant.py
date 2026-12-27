@@ -218,7 +218,7 @@ def build_system_instruction(today: date, open_tasks: dict[str, list[Task]] | No
         "), hãy nói rõ em chưa được nối công cụ đó và không giả vờ đã thực hiện.\n\n"
         "Đặt nhắc một lần bằng set_reminder, không thêm việc riêng trước. Hỏi lại khi thiếu buổi sáng/tối "
         "hoặc giờ không rõ. Chỉ xác nhận khi ok, báo mã nhắc và giờ. Nhắc Boss gửi /start để bật nhận tin. "
-        "Dời hạn không tự dời lời nhắc. Chưa hỗ trợ lặp.\n"
+        "Dời ngày sẽ dịch cả giờ hạn và nhắc đang chờ. Nếu bị từ chối, hỏi lại. Chưa hỗ trợ lặp.\n"
         "Quy tắc dữ liệu và an toàn bắt buộc:\n"
         "- Ẩn mã việc khi liệt kê thông thường. Chỉ hiện mã nếu Boss yêu cầu, cần phân biệt việc trùng "
         "hoặc cần xác nhận xóa.\n"
@@ -389,7 +389,7 @@ class KarenAssistant:
             task_id = _parse_task_id(args.get("task_id"))
             if task_id is None:
                 return {"ok": False, "error": "task_id phải là số nguyên dương hợp lệ."}
-            title, changed = self.store.complete(task_id)
+            title, changed = self.store.complete(task_id, self.now())
             if changed and title is not None:
                 return {"ok": True, "status": "completed", "task_id": task_id, "title": title}
             if title is not None:
@@ -403,7 +403,9 @@ class KarenAssistant:
             new_due_date = parse_iso_date(args.get("new_due_date"))
             if new_due_date is None:
                 return {"ok": False, "error": "new_due_date phải có định dạng YYYY-MM-DD hợp lệ."}
-            task, status = self.store.reschedule(task_id, new_due_date)
+            task, status = self.store.reschedule(task_id, new_due_date, self.now())
+            if status in ("past", "busy"):
+                return {"ok": False, "status": status, "error": "Giờ mới đã qua hoặc đang gửi. Hỏi lại ngày."}
             if status == "updated" and task is not None:
                 return {"ok": True, "status": "updated", "task": _serialize_task(task)}
             if status == "already_done" and task is not None:

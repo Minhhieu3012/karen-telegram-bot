@@ -27,7 +27,7 @@ from gemini_client import (
     GeminiInteractionClient,
     default_thinking_level_for_model,
 )
-from tasks import VIETNAM, Task, TaskStore, parse_add
+from tasks import VIETNAM, Task, TaskStore, parse_add, parse_iso_date
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -178,6 +178,7 @@ def render_start(ai_enabled: bool) -> str:
         "<b>Các lệnh nhanh luôn sẵn sàng:</b>",
         "• <code>/add &lt;tên việc&gt;</code> — Thêm việc cho hôm nay",
         "• <code>/add &lt;tên việc&gt; | YYYY-MM-DD</code> — Thêm việc kèm hạn cụ thể",
+        "• <code>/move 8 YYYY-MM-DD</code> — Dời ngày và nhắc đang chờ",
         "• <code>/list ids</code> — Xem mã việc để đặt nhắc",
         "• <code>/remind 8 2027-01-02 16:30</code> — Nhắc việc #8 theo giờ Việt Nam",
         "• /reminders — Xem lịch nhắc",
@@ -213,7 +214,7 @@ def render_list(groups: dict[str, list[Task]], page: int = 0, *, show_ids: bool 
                 lines[-1] += " " + reminders.local_time(task.due_at_utc)[-5:]
             buttons.append([InlineKeyboardButton(
                 text=f"Xong · {prefix}{shorten(title, 36)}",
-                callback_data=f"done2:{task.id}",
+                callback_data=f"done2:{task.id}" + (f":{task.revision}" if task.revision else ""),
             )])
         if len(lines) == 1:
             lines.append("Xem ở trang khác." if tasks else "Chưa có việc.")
@@ -307,6 +308,20 @@ def create_dispatcher(
             return
         await message.answer("Đã hủy lời nhắc." if cancelled else "Không tìm thấy lời nhắc đang chờ.")
 
+    @dispatcher.message(Command("move"))
+    async def move(message: Message, command: CommandObject) -> None:
+        args = (command.args or "").split()
+        day = parse_iso_date(args[1]) if len(args) == 2 else None
+        if not day or not args[0].isdecimal() or len(args[0]) > 18:
+            await message.answer("Ví dụ /move 8 2027-01-02")
+            return
+        _, status = store.reschedule(int(args[0]), day, now())
+        await message.answer({
+            "updated": "Đã cập nhật ngày và lịch nhắc đang chờ.",
+            "past": "Giờ hạn hoặc lời nhắc sẽ rơi vào quá khứ. Boss chọn ngày khác nhé?",
+            "busy": "Đang gửi lời nhắc. Boss thử lại sau nhé.",
+        }.get(status, "Không tìm thấy việc đang mở."))
+
     @dispatcher.message(Command("list"))
     async def list_tasks(message: Message, command: CommandObject) -> None:
         show_ids = (command.args or "").strip().lower() == "ids"
@@ -369,20 +384,32 @@ def create_dispatcher(
             if chunk.strip():
                 await message.answer(chunk, parse_mode=None)
 
-    @dispatcher.callback_query(F.data.regexp(r"(?:done|done2|page|pageids):[0-9]{1,19}\Z"))
+    @dispatcher.callback_query(F.data.regexp(r"alert:\d{1,19}:\d{1,19}:(done|later|skip)\Z"))
+    async def alert(callback: CallbackQuery) -> None:
+        _, rid, revision, action = callback.data.split(":")
+        changed = reminders.act(store.path, int(rid), int(revision), action, now())
+        if not changed:
+            await callback.answer("Nút đã cũ hoặc trùng lịch. Kiểm tra /reminders nhé.")
+            return
+        await callback.answer({"done": "Đã hoàn thành.", "later": "Đã hoãn 15 phút.",
+                               "skip": "Đã bỏ lần này."}[action])
+        if isinstance(callback.message, Message):
+            await callback.message.edit_reply_markup(reply_markup=None)
+
+    @dispatcher.callback_query(F.data.regexp(r"(?:done2:[0-9]{1,19}(?::[0-9]{1,19})?|(?:done|page|pageids):[0-9]{1,19})\Z"))
     async def list_action(callback: CallbackQuery) -> None:
         message, data = callback.message, callback.data
         if not isinstance(message, Message) or data is None:
             return
 
-        action, value = data.split(":", 1)
+        action, value, *rev = data.split(":")
         index = int(value)
         if action == "done":
             await callback.answer("Boss, nút này đã cũ. Em đã mở lại danh sách hiện tại.")
             page = 0
         elif action == "done2":
-            if 0 < index <= 2**63 - 1:
-                title, changed = store.complete(index)
+            if 0 < index <= 2**63 - 1 and (not rev or int(rev[0]) < 2**63):
+                title, changed = store.complete(index, now(), int(rev[0]) if rev else 0)
             else:
                 title, changed = None, False
             if changed and title is not None:

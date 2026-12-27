@@ -22,8 +22,9 @@ delivery for that owner across restarts. Use `/list ids` to find a task ID. The 
 - `/remind 8 2027-01-02 16:30` schedules task #8. Substitute a future
   date and 24-hour time in Vietnam. Use `/reminders` to check the queue.
 - `/cancelreminder 1` cancels pending reminder #1, keeping its task.
-  Completing a task cancels its pending reminders. Rescheduling a task
-  keeps the reminder at its original time. Cancel and recreate it if needed.
+  Completing a task cancels its pending reminders. Use
+  `/move 8 2027-01-03` to shift the due date and pending alerts together.
+  A delivered reminder offers Done, Snooze 15 minutes and Skip once.
 - With Gemini, try “30 phút nữa nhắc mình kiểm tra email” or “Mai hạn
   nộp báo cáo lúc 17h, nhắc trước 30 phút”. A new task and its reminder
   are saved together. Scheduled delivery works without Gemini.

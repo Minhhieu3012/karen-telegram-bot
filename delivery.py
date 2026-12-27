@@ -36,7 +36,7 @@ def _claim(path: Path, owner_id: int, stamp: int) -> list[sqlite3.Row]:
             return []
         # Claim either the overdue digest or one regular alert. Release the lock before Telegram I/O.
         rows = db.execute("""
-            SELECT r.id, r.task_id, r.fire_utc, t.title, t.due_at_utc
+            SELECT r.id, r.task_id, r.revision, r.fire_utc, t.title, t.due_at_utc
             FROM reminders r JOIN tasks t ON t.id=r.task_id
             WHERE r.status='pending' AND r.fire_utc<=? AND r.retry_utc<=? AND t.is_done=0
             ORDER BY r.fire_utc,r.id
@@ -79,8 +79,12 @@ def _message(batch: list[sqlite3.Row], stamp: int) -> tuple[str, InlineKeyboardM
         lines.append(f"Còn {len(batch)-15} lời nhắc khác. Xem các việc đang mở qua /list.")
     keyboard = None
     if len(batch) == 1:
-        button = InlineKeyboardButton(text="Xong", callback_data=f"done2:{first['task_id']}")
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[[button]])
+        def button(label, action):
+            data = f"alert:{first['id']}:{first['revision']}:{action}"
+            return InlineKeyboardButton(text=label, callback_data=data)
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [button("Xong", "done"), button("Hoãn 15 phút", "later"), button("Bỏ lần này", "skip")]
+        ])
     return "\n".join(lines), keyboard
 
 

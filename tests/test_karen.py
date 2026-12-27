@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendChatAction, SendMessage
+from aiogram.methods import EditMessageReplyMarkup, AnswerCallbackQuery, EditMessageText, SendChatAction, SendMessage
 from aiogram.types import Update
 
 
@@ -52,7 +52,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.api.reset_mock()
 
         async def respond(bot, method, **kwargs):
-            if isinstance(method, (AnswerCallbackQuery, SendChatAction)):
+            if isinstance(method, (AnswerCallbackQuery, SendChatAction, EditMessageReplyMarkup)):
                 return True
             if unchanged_edit and isinstance(method, EditMessageText):
                 raise TelegramBadRequest(method=method, message="Bad Request: message is not modified")

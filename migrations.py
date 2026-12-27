@@ -4,6 +4,9 @@ from pathlib import Path
 from uuid import uuid4
 
 
+VERSION = 2
+
+
 def connect(path: Path) -> sqlite3.Connection:
     db = sqlite3.connect(path)
     db.execute("PRAGMA foreign_keys = ON")
@@ -12,9 +15,9 @@ def connect(path: Path) -> sqlite3.Connection:
 
 def backup_before_upgrade(db: sqlite3.Connection, path: Path) -> None:
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > 1:
+    if version > VERSION:
         raise RuntimeError("Database newer than this version of Karen")
-    if version or not db.execute("SELECT 1 FROM sqlite_master WHERE name='tasks'").fetchone():
+    if version == VERSION or not db.execute("SELECT 1 FROM sqlite_master WHERE name='tasks'").fetchone():
         return
     backup = path.with_name(f"{path.stem}-{uuid4().hex}.backup.sqlite3")
     with closing(connect(backup)) as target, closing(sqlite3.connect(":memory:")) as restored:
@@ -25,8 +28,16 @@ def backup_before_upgrade(db: sqlite3.Connection, path: Path) -> None:
 
 
 def migrate(db: sqlite3.Connection) -> None:
-    if db.execute("PRAGMA user_version").fetchone()[0] == 1:
-        return
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version < 1:
+        _v1(db)
+    if version < 2:
+        db.execute("ALTER TABLE tasks ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+        db.execute("ALTER TABLE tasks ADD COLUMN completed_at_utc INTEGER")
+        db.execute("PRAGMA user_version = 2")
+
+
+def _v1(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE tasks ADD COLUMN due_at_utc INTEGER")
     db.execute("""
         CREATE TABLE reminders (

@@ -1,7 +1,7 @@
 import re
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -67,10 +67,11 @@ class Task:
     title: str
     due_date: date
     due_at_utc: int | None = None
+    revision: int = 0
 
 
-def _to_task(row: tuple[int, str, str, int | None]) -> Task:
-    return Task(row[0], row[1], date.fromisoformat(row[2]), row[3])
+def _to_task(row: tuple[int, str, str, int | None, int]) -> Task:
+    return Task(row[0], row[1], date.fromisoformat(row[2]), row[3], row[4])
 
 
 class TaskStore:
@@ -102,7 +103,7 @@ class TaskStore:
     def add(self, title: str, due_date: date) -> Task:
         with closing(connect(self.path)) as db, db:
             row = db.execute(
-                "INSERT INTO tasks (title, due_date) VALUES (?, ?) RETURNING id, title, due_date, due_at_utc",
+                "INSERT INTO tasks (title, due_date) VALUES (?, ?) RETURNING id, title, due_date, due_at_utc, revision",
                 (title, due_date.isoformat()),
             ).fetchone()
         if row is None:
@@ -112,7 +113,7 @@ class TaskStore:
     def get(self, task_id: int) -> Task | None:
         with closing(connect(self.path)) as db:
             row = db.execute(
-                "SELECT id, title, due_date, due_at_utc FROM tasks WHERE id = ?",
+                "SELECT id, title, due_date, due_at_utc, revision FROM tasks WHERE id = ?",
                 (task_id,),
             ).fetchone()
         return _to_task(row) if row is not None else None
@@ -122,7 +123,7 @@ class TaskStore:
         with closing(connect(self.path)) as db:
             rows = db.execute(
                 """
-                SELECT id, title, due_date, due_at_utc,
+                SELECT id, title, due_date, due_at_utc, revision,
                        CASE
                            WHEN due_date < :today THEN 'Còn dang dở'
                            WHEN due_date = :today THEN 'Hôm nay'
@@ -134,47 +135,54 @@ class TaskStore:
                 """,
                 {"today": today.isoformat()},
             )
-            for task_id, title, due_date, deadline, section in rows:
-                groups[section].append(Task(task_id, title, date.fromisoformat(due_date), deadline))
+            for task_id, title, due_date, deadline, revision, section in rows:
+                groups[section].append(Task(task_id, title, date.fromisoformat(due_date), deadline, revision))
         return groups
 
-    def complete(self, task_id: int) -> tuple[str | None, bool]:
+    def complete(self, task_id: int, now: datetime | None = None, revision: int | None = None):
         with closing(connect(self.path)) as db, db:
-            updated = db.execute(
-                "UPDATE tasks SET is_done = 1 WHERE id = ? AND is_done = 0 RETURNING title",
-                (task_id,),
-            ).fetchone()
-            if updated is not None:
-                db.execute("UPDATE reminders SET status='cancelled' WHERE task_id=? AND status='pending'",
-                           (task_id,))
-                return updated[0], True
+            return complete_in(db, task_id, now or datetime.now(timezone.utc), revision)
 
-            existing = db.execute("SELECT title FROM tasks WHERE id = ?", (task_id,)).fetchone()
-            return (existing[0] if existing is not None else None), False
-
-    def reschedule(self, task_id: int, new_due_date: date) -> tuple[Task | None, str]:
+    def reschedule(self, task_id: int, new_due_date: date, now: datetime | None = None,
+                   revision: int | None = None) -> tuple[Task | None, str]:
+        stamp = int((now or datetime.now(timezone.utc)).timestamp())
         with closing(connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT id,title,due_date,due_at_utc,revision,is_done FROM tasks WHERE id=?",
+                             (task_id,)).fetchone()
+            if not row:
+                return None, "not_found"
+            task = _to_task(row[:5])
+            if row[5]:
+                return task, "already_done"
+            if revision is not None and revision != task.revision:
+                return task, "stale"
+            shift = (new_due_date - task.due_date).days * 86400
+            if not shift:
+                return task, "updated"
+            alerts = db.execute("SELECT id,fire_utc,status FROM reminders WHERE task_id=? "
+                                "AND status IN ('pending','sending')", (task_id,)).fetchall()
+            if any(status == "sending" for _, _, status in alerts):
+                return task, "busy"
+            if ((task.due_at_utc is not None and task.due_at_utc + shift <= stamp)
+                    or any(fire + shift <= stamp for _, fire, _ in alerts)):
+                return task, "past"
+            # Move farthest first to avoid transient collisions on the unique active-time index.
+            for rid, fire, _ in sorted(alerts, key=lambda r: r[1], reverse=shift > 0):
+                db.execute("UPDATE reminders SET fire_utc=?,retry_utc=0,attempts=0 WHERE id=?",
+                           (fire + shift, rid))
+            db.execute("UPDATE reminders SET revision=revision+1 WHERE task_id=?", (task_id,))
             updated = db.execute(
-                """UPDATE tasks SET due_date = ?1,
-                       due_at_utc = due_at_utc + strftime('%s',?1) - strftime('%s',due_date)
-                   WHERE id = ?2 AND is_done = 0 RETURNING id, title, due_date, due_at_utc""",
-                (new_due_date.isoformat(), task_id),
+                """UPDATE tasks SET due_date=?,due_at_utc=due_at_utc+?,revision=revision+1
+                   WHERE id=? RETURNING id,title,due_date,due_at_utc,revision""",
+                (new_due_date.isoformat(), shift, task_id),
             ).fetchone()
-            if updated is not None:
-                return _to_task(updated), "updated"
-
-            existing = db.execute(
-                "SELECT id, title, due_date, due_at_utc FROM tasks WHERE id = ?",
-                (task_id,),
-            ).fetchone()
-            if existing is not None:
-                return _to_task(existing), "already_done"
-            return None, "not_found"
+            return _to_task(updated), "updated"
 
     def delete(self, task_id: int) -> Task | None:
         with closing(connect(self.path)) as db, db:
             deleted = db.execute(
-                "DELETE FROM tasks WHERE id = ? RETURNING id, title, due_date, due_at_utc",
+                "DELETE FROM tasks WHERE id = ? RETURNING id, title, due_date, due_at_utc, revision",
                 (task_id,),
             ).fetchone()
         return _to_task(deleted) if deleted is not None else None
@@ -200,3 +208,17 @@ class TaskStore:
     def delete_state(self, key: str) -> None:
         with closing(connect(self.path)) as db, db:
             db.execute("DELETE FROM assistant_state WHERE key = ?", (key,))
+
+
+def complete_in(db, task_id: int, now: datetime, revision: int | None = None) -> tuple[str | None, bool]:
+    row = db.execute(
+        "UPDATE tasks SET is_done=1,completed_at_utc=? WHERE id=? AND is_done=0 "
+        "AND (? IS NULL OR revision=?) RETURNING title",
+        (int(now.timestamp()), task_id, revision, revision),
+    ).fetchone()
+    if row:
+        db.execute("UPDATE reminders SET status='cancelled',revision=revision+1 "
+                   "WHERE task_id=? AND status='pending'", (task_id,))
+        return row[0], True
+    existing = db.execute("SELECT title FROM tasks WHERE id=? AND is_done=1", (task_id,)).fetchone()
+    return (existing[0] if existing else None), False

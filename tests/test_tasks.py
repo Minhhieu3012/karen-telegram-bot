@@ -29,7 +29,7 @@ class TaskStoreTests(unittest.TestCase):
         task = self.store.add("Dọn backlog", date(2026, 12, 14))
 
         updated, status = self.store.reschedule(task.id, date(2026, 12, 18))
-        expected = Task(task.id, "Dọn backlog", date(2026, 12, 18))
+        expected = Task(task.id, "Dọn backlog", date(2026, 12, 18), revision=1)
         self.assertEqual(status, "updated")
         self.assertEqual(updated, expected)
         self.assertEqual(self.store.get(task.id), expected)

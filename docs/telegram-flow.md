@@ -118,4 +118,4 @@ Gửi /start trong chat riêng để bật nhận tin. Dùng /list ids để l�
 sau đó gửi `/remind 8 2027-01-02 16:30` (thay bằng ngày giờ tương lai).
 Xem mã nhắc bằng /reminders và hủy bằng `/cancelreminder 1`.
 Khi có Gemini, thử “Nhắc mình nộp bài trước hạn 30 phút, hạn 17h ngày mai”.
-Dời ngày giữ nguyên giờ hạn nhưng chưa dời lời nhắc. Hãy hủy và đặt lại.
+Dùng /move ID YYYY-MM-DD để dời ngày và các nhắc đang chờ cùng nhau.

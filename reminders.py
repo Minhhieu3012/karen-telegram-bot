@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from migrations import connect
-from tasks import VIETNAM
+from tasks import VIETNAM, complete_in
 
 FORMAT = "%Y-%m-%d %H:%M"
 
@@ -116,3 +116,28 @@ def listing(path: Path) -> list[str]:
         """)
         return [f"Nhắc #{rid} · {local_time(fire)} · {labels[state]} · {title}"
                 for rid, title, fire, state in rows]
+
+
+def act(path: Path, reminder_id: int, revision: int, action: str, now: datetime) -> bool:
+    if not (0 < reminder_id < 2**63 and 0 <= revision < 2**63):
+        return False
+    with closing(connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""
+            SELECT task_id FROM reminders r JOIN tasks t ON r.task_id=t.id
+            WHERE r.id=? AND r.revision=? AND status='sent' AND is_done=0
+        """, (reminder_id, revision)).fetchone()
+        if not row:
+            return False
+        if action == "done":
+            return complete_in(db, row[0], now)[1]
+        if action == "later":
+            return bool(db.execute("""
+                UPDATE OR IGNORE reminders SET fire_utc=?,revision=revision+1,status='pending',
+                    attempts=0,retry_utc=0 WHERE id=?
+            """, (int(now.timestamp()) + 900, reminder_id)).rowcount)
+        if action == "skip":
+            db.execute("UPDATE reminders SET status='cancelled',revision=revision+1 WHERE id=?",
+                       (reminder_id,))
+            return True
+        return False
