@@ -99,3 +99,10 @@ Later changes must be reconciled separately.
 The migration adds nullable tasks.due_at_utc and reminders keyed by task ID
 with cascading deletion. Times are Unix seconds. due_date stays a Vietnamese
 calendar date. Existing tasks do not acquire reminders automatically.
+
+## Daily Assistant · schema v2–v4
+
+- v2 stores task revisions and first completion timestamps. Existing completed tasks keep a null timestamp.
+- v3 adds series and a unique pair (series_id, local_date) for each original occurrence. Snoozing changes only the pending alert. Moving an occurrence preserves its original key. Skipped items are excluded from open tasks and completion counts.
+- v4 stores one briefing per kind and Vietnam date. A reservation is committed before sending. Interrupted sends become uncertain on restart. Only a confirmed rate limit triggers automatic retries.
+- The same verified SQLite backup procedure runs before upgrading any earlier supported schema. Stop the bot before restoring backups.

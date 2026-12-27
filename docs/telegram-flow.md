@@ -118,4 +118,20 @@ Gửi /start trong chat riêng để bật nhận tin. Dùng /list ids để l�
 sau đó gửi `/remind 8 2027-01-02 16:30` (thay bằng ngày giờ tương lai).
 Xem mã nhắc bằng /reminders và hủy bằng `/cancelreminder 1`.
 Khi có Gemini, thử “Nhắc mình nộp bài trước hạn 30 phút, hạn 17h ngày mai”.
-Dời ngày giữ nguyên giờ hạn nhưng chưa dời lời nhắc. Hãy hủy và đặt lại.
+Dùng /move ID YYYY-MM-DD để dời ngày và các nhắc đang chờ cùng nhau.
+
+## Trợ lý hằng ngày
+
+Sau khi gửi `/start` một lần trong chat riêng, bạn có thể nói chuyện bằng tiếng Việt khi có Gemini.
+
+- “Mỗi thứ Hai lúc 8 giờ nhắc mình họp nhóm.” Khi nhận tin, thử “Hoãn họp nhóm 15 phút nhé.”
+- “Dời riêng buổi họp ngày mai sang thứ Tư. Lần nhắc kế tiếp là khi nào?” Bạn có thể dời một kỳ đã có trong danh sách việc.
+- “Mỗi sáng 7 giờ gửi lịch cho mình. Tối 9 giờ chỉ tổng kết nếu còn việc.”
+- “Đặt giờ yên tĩnh từ 22 giờ đến 7 giờ sáng.” “Mình đang bật những bản tin nào?” “Tắt tổng kết tối nhé.”
+
+Khi cần, dùng lệnh và nút dự phòng.
+
+1. Gửi `/repeat 2 08:00 Họp nhóm`. Thứ Hai tới, bấm **Hoãn 15 phút**. Lần sau vẫn bắt đầu lúc 08:00. Dùng `/repeat` để xem mã chuỗi và `/stoprepeat ID` để dừng.
+2. **Bỏ lần này** bỏ một kỳ của chuỗi. Với lời nhắc đơn, nút này bỏ lời nhắc và giữ việc đang mở.
+3. Bật `/briefing morning 07:00` và `/briefing evening 21:00 open`. Bỏ `open` nếu muốn nhận tổng kết cả ngày trống. Nút dời chỉ áp dụng cho việc đã chọn trong ngày gửi bản tin.
+4. `/quiet 22:00 07:00` chặn bản tin ban đêm. Các lời nhắc đặt giờ rõ ràng vẫn gửi. Xem thiết lập bằng `/briefing`, `/quiet`. Tắt riêng bằng `/briefing evening off`, `/briefing morning off`, `/quiet off`.

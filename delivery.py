@@ -1,17 +1,19 @@
 import asyncio
 import logging
 import sqlite3
-import time
+from time import monotonic
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+import briefings
 from migrations import connect
 from reminders import local_time
+from recurrence import advance
 
 LOGGER = logging.getLogger(__name__)
 INTERVAL = 15
@@ -21,6 +23,7 @@ LATE_AFTER = 7200
 def recover(path: Path) -> None:
     """Only run at startup, before the single delivery worker begins."""
     with closing(connect(path)) as db, db:
+        db.execute("UPDATE briefings SET status='uncertain' WHERE status='sending'")
         db.execute("UPDATE reminders SET status='uncertain' WHERE status='sending'")
 
 
@@ -36,9 +39,9 @@ def _claim(path: Path, owner_id: int, stamp: int) -> list[sqlite3.Row]:
             return []
         # Claim either the overdue digest or one regular alert. Release the lock before Telegram I/O.
         rows = db.execute("""
-            SELECT r.id, r.task_id, r.fire_utc, t.title, t.due_at_utc
+            SELECT r.id, r.task_id, r.revision, r.fire_utc, t.title, t.due_at_utc
             FROM reminders r JOIN tasks t ON t.id=r.task_id
-            WHERE r.status='pending' AND r.fire_utc<=? AND r.retry_utc<=? AND t.is_done=0
+            WHERE r.status='pending' AND r.fire_utc<=? AND r.retry_utc<=? AND t.is_done=0 AND t.skipped=0
             ORDER BY r.fire_utc,r.id
         """, (stamp, stamp))
         batch = []
@@ -55,15 +58,26 @@ def _claim(path: Path, owner_id: int, stamp: int) -> list[sqlite3.Row]:
         return batch
 
 
-def _finish(path: Path, batch: list[sqlite3.Row], status: str, retry_at: int) -> None:
+def _finish(path: Path, batch: list[sqlite3.Row] | briefings.Bulletin, status: str, retry_at: int) -> None:
     with closing(connect(path)) as db, db:
         if retry_at:
             db.execute("INSERT OR REPLACE INTO assistant_state(key,value) VALUES ('reminder_retry_after',?)",
                        (str(retry_at),))
+        if isinstance(batch, briefings.Bulletin):
+            db.execute("""
+                UPDATE briefings SET status=CASE WHEN ?='pending' AND attempts>=4 THEN 'failed' ELSE ? END,
+                    retry_utc=? WHERE kind=? AND local_date=? AND status='sending'
+            """, (status, status, retry_at, batch.kind, batch.day.isoformat()))
+            return
         db.executemany("""
-            UPDATE reminders SET status=CASE WHEN ?='pending' AND attempts>=4 THEN 'failed' ELSE ? END,
+            UPDATE reminders SET status=CASE
+                WHEN ?='pending' AND EXISTS (
+                    SELECT 1 FROM tasks t LEFT JOIN series s ON s.id=t.series_id
+                    WHERE t.id=reminders.task_id AND (t.is_done OR t.skipped OR s.active=0)
+                ) THEN 'cancelled'
+                WHEN ?='pending' AND attempts>=4 THEN 'failed' ELSE ? END,
                 retry_utc=? WHERE id=? AND status='sending'
-        """, [(status, status, retry_at, r["id"]) for r in batch])
+        """, [(status, status, status, retry_at, r["id"]) for r in batch])
 
 
 def _message(batch: list[sqlite3.Row], stamp: int) -> tuple[str, InlineKeyboardMarkup | None]:
@@ -79,23 +93,41 @@ def _message(batch: list[sqlite3.Row], stamp: int) -> tuple[str, InlineKeyboardM
         lines.append(f"Còn {len(batch)-15} lời nhắc khác. Xem các việc đang mở qua /list.")
     keyboard = None
     if len(batch) == 1:
-        button = InlineKeyboardButton(text="Xong", callback_data=f"done2:{first['task_id']}")
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[[button]])
+        def button(label, action):
+            data = f"alert:{first['id']}:{first['revision']}:{action}"
+            return InlineKeyboardButton(text=label, callback_data=data)
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [button("Xong", "done"), button("Hoãn 15 phút", "later"), button("Bỏ lần này", "skip")]
+        ])
     return "\n".join(lines), keyboard
 
 
 async def dispatch_due(path: Path, bot: Bot, owner_id: int, now: datetime) -> int:
-    started = time.monotonic()
+    started = monotonic()
     stamp = int(now.timestamp())
+    await asyncio.to_thread(advance, path, now)
     sent = 0
-    while batch := await asyncio.to_thread(_claim, path, owner_id, stamp):
-        text, keyboard = _message(batch, stamp)
+    while True:
+        batch = await asyncio.to_thread(_claim, path, owner_id, stamp)
+        if batch:
+            text, keyboard = _message(batch, stamp)
+        else:
+            elapsed = max(0, monotonic() - started)
+            batch = await asyncio.to_thread(briefings.claim, path, owner_id, now + timedelta(seconds=elapsed))
+            if batch is None:
+                break
+            text = batch.text
+            buttons = [[InlineKeyboardButton(
+                text=f"Dời {index} · {title[:32]}",
+                callback_data=f"tomorrow:{tid}:{revision}:{batch.day.isoformat()}",
+            )] for index, (tid, revision, title) in enumerate(batch.choices, 1)]
+            keyboard = InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
         retry_at = 0
         try:
             await bot.send_message(chat_id=owner_id, text=text, reply_markup=keyboard, parse_mode=None)
         except TelegramRetryAfter as exc:
             status = "pending"
-            retry_at = stamp + int(time.monotonic() - started) + max(INTERVAL, exc.retry_after)
+            retry_at = stamp + int(monotonic() - started) + max(INTERVAL, exc.retry_after)
         except (TelegramBadRequest, TelegramForbiddenError):
             status = "failed"
         except Exception as exc:
@@ -103,7 +135,7 @@ async def dispatch_due(path: Path, bot: Bot, owner_id: int, now: datetime) -> in
             status = "uncertain"
         else:
             status = "sent"
-            sent += len(batch)
+            sent += 1 if isinstance(batch, briefings.Bulletin) else len(batch)
         await asyncio.to_thread(_finish, path, batch, status, retry_at)
         if retry_at:
             break

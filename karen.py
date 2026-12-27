@@ -5,7 +5,7 @@ import os
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from html import escape
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -19,6 +19,8 @@ from aiogram.utils.token import TokenValidationError
 from dotenv import load_dotenv
 
 from delivery import delivery_loop, recover
+import briefings
+import recurrence
 import reminders
 from assistant import KarenAssistant, STATE_LAST_INTERACTION_ID, STATE_PENDING_DELETES
 from gemini_client import (
@@ -27,7 +29,7 @@ from gemini_client import (
     GeminiInteractionClient,
     default_thinking_level_for_model,
 )
-from tasks import VIETNAM, Task, TaskStore, parse_add
+from tasks import VIETNAM, Task, TaskStore, parse_add, parse_iso_date
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -178,6 +180,12 @@ def render_start(ai_enabled: bool) -> str:
         "<b>Các lệnh nhanh luôn sẵn sàng:</b>",
         "• <code>/add &lt;tên việc&gt;</code> — Thêm việc cho hôm nay",
         "• <code>/add &lt;tên việc&gt; | YYYY-MM-DD</code> — Thêm việc kèm hạn cụ thể",
+        "• /briefing morning 07:00 — Bản tin sáng",
+        "• /briefing evening 21:00 open — Tổng kết tối nếu còn việc, bỏ open để gửi mỗi tối",
+        "• /quiet 22:00 07:00 — Giờ yên tĩnh cho bản tin",
+        "• /repeat daily 08:00 Đọc sách — Lặp mỗi ngày hoặc thay daily bằng 2,4,6,CN",
+        "• /repeat — Xem các chuỗi · /stoprepeat ID — Dừng chuỗi",
+        "• <code>/move 8 YYYY-MM-DD</code> — Dời ngày và nhắc đang chờ",
         "• <code>/list ids</code> — Xem mã việc để đặt nhắc",
         "• <code>/remind 8 2027-01-02 16:30</code> — Nhắc việc #8 theo giờ Việt Nam",
         "• /reminders — Xem lịch nhắc",
@@ -213,7 +221,7 @@ def render_list(groups: dict[str, list[Task]], page: int = 0, *, show_ids: bool 
                 lines[-1] += " " + reminders.local_time(task.due_at_utc)[-5:]
             buttons.append([InlineKeyboardButton(
                 text=f"Xong · {prefix}{shorten(title, 36)}",
-                callback_data=f"done2:{task.id}",
+                callback_data=f"done2:{task.id}" + (f":{task.revision}" if task.revision else ""),
             )])
         if len(lines) == 1:
             lines.append("Xem ở trang khác." if tasks else "Chưa có việc.")
@@ -290,7 +298,8 @@ def create_dispatcher(
         except ValueError as exc:
             await message.answer(str(exc))
             return
-        await message.answer(f"Đã đặt nhắc #{rid} cho việc #{parts[0]} lúc {parts[1]}. Gửi /start để bật nhận tin.")
+        await message.answer(f"Đã đặt nhắc #{rid} cho việc #{parts[0]} lúc {parts[1]}. Gửi /start để bật nhận tin."
+                             + briefings.warning(store.path, fire.strftime("%H:%M")))
 
     @dispatcher.message(Command("reminders"))
     async def show_reminders(message: Message) -> None:
@@ -306,6 +315,61 @@ def create_dispatcher(
             await message.answer("Ví dụ /cancelreminder 1")
             return
         await message.answer("Đã hủy lời nhắc." if cancelled else "Không tìm thấy lời nhắc đang chờ.")
+
+    @dispatcher.message(Command("briefing", "quiet"))
+    async def preferences(message: Message, command: CommandObject) -> None:
+        args = (command.args or "").strip()
+        try:
+            if command.command == "briefing":
+                text = briefings.configure(store.path, args, now())
+            else:
+                text = briefings.set_quiet(store.path, args)
+        except ValueError as exc:
+            text = str(exc)
+        await message.answer(text)
+
+    @dispatcher.message(Command("repeat"))
+    async def repeat(message: Message, command: CommandObject) -> None:
+        if not command.args:
+            text = "\n".join(recurrence.series_list(store.path)) or "Chưa có lịch lặp. Ví dụ /repeat daily 08:00 Đọc"
+            for chunk in split_telegram_message(text):
+                await message.answer(chunk)
+            return
+        parts = command.args.split(maxsplit=2)
+        if len(parts) != 3:
+            await message.answer("Ví dụ /repeat 2,4,6 08:00 Họp nhóm")
+            return
+        days, clock, title = parts
+        try:
+            sid = recurrence.start_series(store.path, title, clock, days, now())
+        except ValueError as exc:
+            await message.answer(str(exc))
+            return
+        await message.answer(f"Đã bật chuỗi #{sid} lúc {clock} ({days}). Dùng /repeat để xem lịch."
+                             + briefings.warning(store.path, clock))
+
+    @dispatcher.message(Command("stoprepeat"))
+    async def stop_repeat(message: Message, command: CommandObject) -> None:
+        try:
+            stopped = recurrence.stop_series(store.path, int(command.args or ""))
+        except ValueError:
+            await message.answer("Dùng /stoprepeat ID với mã chuỗi từ /repeat.")
+            return
+        await message.answer("Đã dừng chuỗi." if stopped else "Không tìm thấy chuỗi đang bật.")
+
+    @dispatcher.message(Command("move"))
+    async def move(message: Message, command: CommandObject) -> None:
+        args = (command.args or "").split()
+        day = parse_iso_date(args[1]) if len(args) == 2 else None
+        if not day or not args[0].isdecimal() or len(args[0]) > 18:
+            await message.answer("Ví dụ /move 8 2027-01-02")
+            return
+        _, status = store.reschedule(int(args[0]), day, now())
+        await message.answer({
+            "updated": "Đã cập nhật ngày và lịch nhắc đang chờ.",
+            "past": "Giờ hạn hoặc lời nhắc sẽ rơi vào quá khứ. Boss chọn ngày khác nhé?",
+            "busy": "Đang gửi lời nhắc. Boss thử lại sau nhé.",
+        }.get(status, "Không tìm thấy việc đang mở."))
 
     @dispatcher.message(Command("list"))
     async def list_tasks(message: Message, command: CommandObject) -> None:
@@ -369,20 +433,48 @@ def create_dispatcher(
             if chunk.strip():
                 await message.answer(chunk, parse_mode=None)
 
-    @dispatcher.callback_query(F.data.regexp(r"(?:done|done2|page|pageids):[0-9]{1,19}\Z"))
+    @dispatcher.callback_query(F.data.regexp(r"tomorrow:\d{1,19}:\d{1,19}:\d{4}-\d{2}-\d{2}\Z"))
+    async def tomorrow(callback: CallbackQuery) -> None:
+        _, tid, rev, day = callback.data.split(":")
+        current = now()
+        today = current.astimezone(VIETNAM).date()
+        if day != today.isoformat() or max(int(tid), int(rev)) >= 2**63:
+            await callback.answer("Bản tin đã hết hạn.")
+            return
+        _, status = store.reschedule(int(tid), today + timedelta(days=1), current, int(rev))
+        if status == "updated":
+            await callback.answer("Đã dời sang ngày mai.")
+        elif status == "past":
+            await callback.answer("Giờ nhắc đã qua. Chọn ngày khác bằng /move nhé.")
+        else:
+            await callback.answer("Việc đã thay đổi hoặc đang gửi. Xem lại /list nhé.")
+
+    @dispatcher.callback_query(F.data.regexp(r"alert:\d{1,19}:\d{1,19}:(done|later|skip)\Z"))
+    async def alert(callback: CallbackQuery) -> None:
+        _, rid, revision, action = callback.data.split(":")
+        changed = reminders.act(store.path, int(rid), int(revision), action, now())
+        if not changed:
+            await callback.answer("Nút đã cũ hoặc trùng lịch. Kiểm tra /reminders nhé.")
+            return
+        await callback.answer({"done": "Đã hoàn thành.", "later": "Đã hoãn 15 phút.",
+                               "skip": "Đã bỏ lần này."}[action])
+        if isinstance(callback.message, Message):
+            await callback.message.edit_reply_markup(reply_markup=None)
+
+    @dispatcher.callback_query(F.data.regexp(r"(?:done2:[0-9]{1,19}(?::[0-9]{1,19})?|(?:done|page|pageids):[0-9]{1,19})\Z"))
     async def list_action(callback: CallbackQuery) -> None:
         message, data = callback.message, callback.data
         if not isinstance(message, Message) or data is None:
             return
 
-        action, value = data.split(":", 1)
+        action, value, *rev = data.split(":")
         index = int(value)
         if action == "done":
             await callback.answer("Boss, nút này đã cũ. Em đã mở lại danh sách hiện tại.")
             page = 0
         elif action == "done2":
-            if 0 < index <= 2**63 - 1:
-                title, changed = store.complete(index)
+            if 0 < index <= 2**63 - 1 and (not rev or int(rev[0]) < 2**63):
+                title, changed = store.complete(index, now(), int(rev[0]) if rev else 0)
             else:
                 title, changed = None, False
             if changed and title is not None:

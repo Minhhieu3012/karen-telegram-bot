@@ -1,0 +1,157 @@
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+
+from migrations import connect
+from recurrence import parse_clock
+from reminders import local_time
+from tasks import TaskStore, VIETNAM
+
+KINDS = {"morning": "Sáng", "evening": "Tối"}
+
+
+@dataclass
+class Bulletin:
+    kind: str
+    day: date
+    text: str
+    choices: list[tuple[int, int, str]]
+
+
+def configure(path: Path, args: str, now: datetime | None = None) -> str:
+    store = TaskStore(path)
+    if args:
+        parts = args.split()
+        if (len(parts) not in (2, 3) or parts[0] not in KINDS
+                or (len(parts) == 3 and (parts[0] != "evening" or parts[2] != "open" or parts[1] == "off"))):
+            raise ValueError("Dùng /briefing morning 07:00 hoặc /briefing evening 21:00 open")
+        kind, clock = parts[:2]
+        if clock == "off":
+            store.delete_state("brief_" + kind)
+        else:
+            parse_clock(clock)
+            value = " ".join(parts[1:])
+            key = "brief_" + kind
+            day = (now or datetime.now(VIETNAM)).astimezone(VIETNAM).date()
+            with closing(connect(path)) as db, db:
+                changed = db.execute("""
+                    INSERT INTO assistant_state(key,value) VALUES (?,?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value
+                """, (key, value)).rowcount
+                if changed:
+                    db.execute("DELETE FROM briefings WHERE kind=? AND local_date=? AND status='skipped'",
+                               (kind, day.isoformat()))
+    lines = []
+    for kind, label in KINDS.items():
+        setting = store.get_state("brief_" + kind) or "Tắt"
+        lines.append(f"{label} · " + setting.replace(" open", " (chỉ khi còn việc)"))
+    with closing(connect(path)) as db:
+        for kind, day in db.execute("SELECT kind,local_date FROM briefings WHERE status='uncertain' "
+                                    "ORDER BY local_date DESC LIMIT 3"):
+            lines.append(f"Chưa rõ đã gửi · {KINDS[kind]} {day}")
+    return "\n".join(lines) + "\nDùng /start để nhận tin. Thay giờ bằng off để tắt."
+
+
+def set_quiet(path: Path, args: str) -> str:
+    store = TaskStore(path)
+    if args == "off":
+        store.delete_state("quiet")
+    elif args:
+        times = args.split()
+        if len(times) != 2 or parse_clock(times[0]) == parse_clock(times[1]):
+            raise ValueError("Dùng /quiet 22:00 07:00 hoặc /quiet off")
+        store.set_state("quiet", " ".join(times))
+    setting = store.get_state("quiet") or "Tắt"
+    return f"Giờ yên tĩnh · {setting}. Lời nhắc đặt giờ cụ thể vẫn gửi."
+
+
+def is_quiet(setting: str | None, clock: str) -> bool:
+    if not setting:
+        return False
+    start, end = setting.split()
+    if start < end:
+        return start <= clock < end
+    return clock >= start or clock < end
+
+
+def warning(path: Path, clock: str) -> str:
+    with closing(connect(path)) as db:
+        row = db.execute("SELECT value FROM assistant_state WHERE key='quiet'").fetchone()
+    if row and is_quiet(row[0], clock):
+        return " Lịch này vẫn gửi trong giờ yên tĩnh."
+    return ""
+
+
+def _render(db, kind: str, day: date, only_open: bool, stamp: int = 0) -> Bulletin | None:
+    start = int(datetime.combine(day, time.min, VIETNAM).timestamp())
+    key = day.isoformat()
+    if kind == "morning":
+        late = db.execute("""
+            SELECT count(*) FROM tasks WHERE is_done=0 AND skipped=0
+            AND (due_date<? OR (due_date=? AND due_at_utc<?))
+        """, (key, key, stamp)).fetchone()[0]
+        lines = [f"Chào buổi sáng! Có {late} việc quá hạn."]
+        for title, due, deadline in db.execute("""
+                SELECT title,due_date,due_at_utc FROM tasks WHERE is_done=0 AND skipped=0
+                ORDER BY CASE WHEN due_date<? OR (due_date=? AND due_at_utc<?) THEN 1 ELSE 0 END,
+                         due_date,due_at_utc IS NULL,due_at_utc,id LIMIT 3""", (key, key, stamp)):
+            when = local_time(deadline) if deadline is not None else due
+            lines.append(f"• {title[:150]} · {when}")
+        if len(lines) == 1:
+            lines.append("Hôm nay chưa có việc đang mở.")
+        return Bulletin(kind, day, "\n".join(lines), [])
+
+    count = db.execute("SELECT count(*) FROM tasks WHERE completed_at_utc>=? AND completed_at_utc<?",
+                       (start, start + 86400)).fetchone()[0]
+    items = db.execute("""SELECT id,revision,title FROM tasks
+        WHERE is_done=0 AND skipped=0 AND due_date<=? ORDER BY due_date,id""", (key,)).fetchall()
+    if only_open and not items:
+        return None
+    lines = [f"Hôm nay Boss đã hoàn thành {count} việc. Còn {len(items)} việc đến hạn hoặc quá hạn."]
+    if items:
+        lines.append("Boss muốn dời việc nào sang ngày mai?")
+        lines.extend(f"{i}. {title[:120]}" for i, (_, _, title) in enumerate(items[:10], 1))
+        if len(items) > 10:
+            lines.append("Xem thêm qua /list ids và dời từng việc bằng /move.")
+    return Bulletin(kind, day, "\n".join(lines), items[:10])
+
+
+def daily_summary(path: Path, day: date) -> str:
+    with closing(connect(path)) as db:
+        return _render(db, "evening", day, False).text
+
+
+def claim(path: Path, owner_id: int, now: datetime) -> Bulletin | None:
+    local = now.astimezone(VIETNAM)
+    day, stamp = local.date(), int(now.timestamp())
+    with closing(connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        settings = dict(db.execute("""SELECT key,value FROM assistant_state
+            WHERE key IN ('reminder_owner','reminder_retry_after','quiet','brief_morning','brief_evening')"""))
+        if (settings.get("reminder_owner") != str(owner_id)
+                or stamp < int(settings.get("reminder_retry_after", 0))):
+            return None
+        for kind in KINDS:
+            setting = settings.get("brief_" + kind)
+            if not setting:
+                continue
+            clock = setting.split()[0]
+            scheduled = datetime.combine(day, parse_clock(clock), VIETNAM)
+            if not timedelta(0) <= local - scheduled < timedelta(hours=1):
+                continue
+            reserved = db.execute("""
+                INSERT INTO briefings(kind,local_date,status) VALUES (?,?,'sending')
+                ON CONFLICT(kind,local_date) DO UPDATE SET status='sending', attempts=attempts+1
+                WHERE status='pending' AND retry_utc<=?
+            """, (kind, day.isoformat(), stamp)).rowcount
+            if not reserved:
+                continue
+            quiet = settings.get("quiet")
+            if not is_quiet(quiet, clock) and not is_quiet(quiet, local.strftime("%H:%M")):
+                result = _render(db, kind, day, setting.endswith(" open"), stamp)
+                if result:
+                    return result
+            db.execute("UPDATE briefings SET status='skipped' WHERE kind=? AND local_date=?",
+                       (kind, day.isoformat()))
+    return None

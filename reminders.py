@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from migrations import connect
-from tasks import VIETNAM
+from tasks import VIETNAM, complete_in
 
 FORMAT = "%Y-%m-%d %H:%M"
 
@@ -46,7 +46,7 @@ def _insert(db, task_id: int, fire: datetime, now: datetime) -> int:
 
 
 def _deadline(db, task_id: int) -> datetime | None:
-    row = db.execute("SELECT due_at_utc FROM tasks WHERE id=? AND is_done=0",
+    row = db.execute("SELECT due_at_utc FROM tasks WHERE id=? AND is_done=0 AND skipped=0",
                      (positive(task_id),)).fetchone()
     if not row:
         raise ValueError("Không tìm thấy việc đang mở.")
@@ -112,7 +112,49 @@ def listing(path: Path) -> list[str]:
     with closing(connect(path)) as db:
         rows = db.execute("""
             SELECT r.id, title, fire_utc, status FROM reminders r JOIN tasks t ON t.id=r.task_id
-            WHERE is_done=0 AND status NOT IN ('sent','cancelled') ORDER BY fire_utc,r.id
+            WHERE is_done=0 AND skipped=0 AND status NOT IN ('sent','cancelled') ORDER BY fire_utc,r.id
         """)
         return [f"Nhắc #{rid} · {local_time(fire)} · {labels[state]} · {title}"
                 for rid, title, fire, state in rows]
+
+
+def act(path: Path, reminder_id: int, revision: int, action: str, now: datetime) -> bool:
+    if not (0 < reminder_id < 2**63 and 0 <= revision < 2**63):
+        return False
+    with closing(connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""
+            SELECT task_id FROM reminders r JOIN tasks t ON r.task_id=t.id
+            WHERE r.id=? AND r.revision=? AND status='sent' AND is_done=0 AND skipped=0
+        """, (reminder_id, revision)).fetchone()
+        if not row:
+            return False
+        if action == "done":
+            return complete_in(db, row[0], now)[1]
+        if action == "later":
+            if db.execute("SELECT 1 FROM tasks t JOIN series s ON s.id=t.series_id "
+                          "WHERE t.id=? AND s.active=0", (row[0],)).fetchone():
+                return False
+            return bool(db.execute("""
+                UPDATE OR IGNORE reminders SET fire_utc=?,revision=revision+1,status='pending',
+                    attempts=0,retry_utc=0 WHERE id=?
+            """, (int(now.timestamp()) + 900, reminder_id)).rowcount)
+        if action == "skip":
+            db.execute("UPDATE tasks SET skipped=1 WHERE id=? AND series_id IS NOT NULL", (row[0],))
+            db.execute("UPDATE reminders SET status='cancelled' WHERE task_id=? AND status='pending' "
+                       "AND EXISTS(SELECT 1 FROM tasks WHERE id=? AND skipped=1)", (row[0], row[0]))
+            db.execute("UPDATE reminders SET status='cancelled',revision=revision+1 WHERE id=?",
+                       (reminder_id,))
+            return True
+        return False
+
+
+def delivered(path: Path) -> list[dict]:
+    with closing(connect(path)) as db:
+        rows = db.execute("""
+            SELECT r.id,r.revision,t.title,r.fire_utc FROM reminders r JOIN tasks t ON r.task_id=t.id
+            WHERE r.status='sent' AND t.is_done=0 AND t.skipped=0
+            ORDER BY r.fire_utc DESC,r.id DESC LIMIT 20
+        """)
+        return [{"reminder_id": rid, "revision": rev, "title": title, "fire_at": local_time(stamp)}
+                for rid, rev, title, stamp in rows]

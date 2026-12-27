@@ -22,8 +22,9 @@ delivery for that owner across restarts. Use `/list ids` to find a task ID. The 
 - `/remind 8 2027-01-02 16:30` schedules task #8. Substitute a future
   date and 24-hour time in Vietnam. Use `/reminders` to check the queue.
 - `/cancelreminder 1` cancels pending reminder #1, keeping its task.
-  Completing a task cancels its pending reminders. Rescheduling a task
-  keeps the reminder at its original time. Cancel and recreate it if needed.
+  Completing a task cancels its pending reminders. Use
+  `/move 8 2027-01-03` to shift the due date and pending alerts together.
+  A delivered reminder offers Done, Snooze 15 minutes and Skip once.
 - With Gemini, try “30 phút nữa nhắc mình kiểm tra email” or “Mai hạn
   nộp báo cáo lúc 17h, nhắc trước 30 phút”. A new task and its reminder
   are saved together. Scheduled delivery works without Gemini.
@@ -37,6 +38,40 @@ Karen does not automatically resend uncertain alerts.
 
 The first upgrade backs up an existing database next to the original.
 See [data design](docs/data-design.md) for restoration notes.
+
+## Recurring tasks
+
+With Gemini, try “Nhắc mình đọc sách mỗi ngày lúc 8 giờ”, then “Hoãn việc
+đọc sách vừa nhắc thêm 15 phút” or “Bỏ riêng lần này nhé”. Mention the
+task by name if several reminders arrived together.
+
+As a fallback, use `/repeat daily 08:00 Đọc sách` or `/repeat 2,4,6 08:00 Họp nhóm`
+(Monday, Wednesday, Friday). Use CN for Sunday. List series with `/repeat`
+and stop one with `/stoprepeat ID`. Snoozing, skipping, moving or completing
+one occurrence leaves the original cadence intact. Missed occurrences more
+than two hours late share the overdue digest. Stopping cancels pending
+occurrences and keeps history.
+
+## Daily Assistant
+
+Briefings are off by default. Send /start in your private chat first.
+All clock times are in Vietnam time. Try “Mỗi sáng lúc 7 giờ cho mình biết
+hôm nay cần làm gì. Tối 9 giờ chỉ tổng kết nếu còn việc” or “Để mình
+yên tĩnh từ 22 giờ đến 7 giờ sáng”. The commands below also work
+without Gemini.
+
+| Command | Effect |
+| --- | --- |
+| `/briefing morning 07:00` | Up to three nearest tasks and the overdue count. |
+| `/briefing evening 21:00 open` | Today's completions and remaining work, only when something is due today or overdue. Omit `open` to always receive it. |
+| `/briefing` | Inspect settings. Replace either time with `off` to disable that briefing. |
+| `/quiet 22:00 07:00` | Suppress briefings from 22:00 until 07:00. Explicit alerts still fire. |
+| `/quiet` or `/quiet off` | Inspect or clear quiet hours. |
+
+Briefings are eligible for one hour on the scheduled local day. Skipped
+briefings are not replayed. Only a button press moves a selected task to
+tomorrow. Old buttons expire after a date change. Moving a task shifts its
+pending reminders. Alerts already sent are not recreated.
 
 ## Backend architecture
 
