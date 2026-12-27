@@ -30,6 +30,27 @@ def facts(path: Path) -> list[Fact]:
             "SELECT id,key,value,share,revision FROM facts ORDER BY id")]
 
 
+def is_private(path: Path) -> bool:
+    with closing(connect(path)) as db:
+        return bool(db.execute("SELECT 1 FROM assistant_state WHERE key='private' AND value='on'").fetchone())
+
+
+def set_private(path: Path, enabled: bool) -> None:
+    with closing(connect(path)) as db, db:
+        clear_session(db)
+        if enabled:
+            db.execute("INSERT OR REPLACE INTO assistant_state(key,value) VALUES('private','on')")
+        else:
+            db.execute("DELETE FROM assistant_state WHERE key='private'")
+
+
+def privacy_status(path):
+    if is_private(path):
+        return ("Chế độ riêng tư đang bật. Tin vẫn qua Telegram, không gửi tới Gemini. "
+                "Bạn vẫn có thể xem bộ nhớ và dùng /list. Nói “Tắt chế độ riêng tư” để trò chuyện AI.")
+    return "Chế độ riêng tư đang tắt. Tin vẫn qua Telegram."
+
+
 def clear_session(db):
     db.execute("DELETE FROM assistant_state WHERE key IN ('last_interaction_id','pending_deletes')")
 
@@ -125,6 +146,14 @@ class Dialog:
         self.pending = None
         command, _, args = text.partition(" ")
         cmd = command.casefold().split("@")[0]
+        private = re.fullmatch(r"(bật|tắt|mở) (?:chế độ )?riêng tư(?: giúp (?:anh|mình|tôi))?", lower)
+        if cmd == "/private" or private or "chế độ riêng tư" in lower:
+            mode = args.lower() if cmd == "/private" else ""
+            if private:
+                mode = "off" if private[1] == "tắt" else "on"
+            if mode in ("on", "off"):
+                set_private(self.path, mode == "on")
+            return privacy_status(self.path), None
         if cmd in ("/remember", "/memories", "/forget"):
             action = {"/remember": "save", "/memories": "list", "/forget": "forget"}[cmd]
             if action == "list" and args:

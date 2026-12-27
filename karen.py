@@ -193,6 +193,8 @@ def render_start(ai_enabled: bool) -> str:
         "• /cancelreminder ID — Hủy theo mã nhắc",
         "• <code>/list</code> — Xem danh sách việc đang mở (Hôm nay, Sắp tới, Còn dang dở)",
         "• Bấm nút <b>Xong</b> trong danh sách để đánh dấu hoàn thành ngay",
+        "• Nhắn “Nhớ giúp mình mục tiêu TOEIC 800” hoặc “Em nhớ gì về anh?”",
+        "• /remember, /memories, /forget · /private on hoặc off",
         "• <code>/reset</code> — Bắt đầu cuộc trò chuyện mới với em",
     ])
     if not ai_enabled:
@@ -268,7 +270,8 @@ def create_dispatcher(
     @dispatcher.message(CommandStart())
     async def start(message: Message) -> None:
         store.set_state("reminder_owner", str(owner_id))
-        await message.answer(render_start(ai_enabled=assistant is not None), parse_mode=ParseMode.HTML)
+        text = render_start(ai_enabled=assistant is not None)
+        await message.answer(text + "\n" + memory.privacy_status(store.path), parse_mode=ParseMode.HTML)
 
     @dispatcher.message(Command("add"))
     async def add_task(message: Message, command: CommandObject) -> None:
@@ -395,7 +398,7 @@ def create_dispatcher(
             await message.answer(chunk, reply_markup=keyboard)
         return True
 
-    @dispatcher.message(Command("remember", "memories", "forget"))
+    @dispatcher.message(Command("remember", "memories", "forget", "private"))
     async def memory_command(message: Message) -> None:
         await local_memory(message)
 
@@ -432,6 +435,9 @@ def create_dispatcher(
     @dispatcher.message(F.text & ~F.text.startswith("/"))
     async def chat(message: Message) -> None:
         if not message.text or await local_memory(message):
+            return
+        if memory.is_private(store.path):
+            await message.answer(memory.privacy_status(store.path))
             return
         if assistant is None:
             await message.answer(

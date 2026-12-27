@@ -545,6 +545,8 @@ class KarenAssistant:
 
     async def reply(self, user_text: str) -> str:
         async with self._lock:
+            if memory.is_private(self.store.path):
+                return memory.privacy_status(self.store.path)
             current = self.now().astimezone(VIETNAM)
             today = current.date()
             system_instruction = build_system_instruction(today, self.store.list_open(today))
