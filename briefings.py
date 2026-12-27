@@ -36,6 +36,10 @@ def configure(path: Path, args: str) -> str:
     for kind, label in KINDS.items():
         setting = store.get_state("brief_" + kind) or "Tắt"
         lines.append(f"{label} · " + setting.replace(" open", " (chỉ khi còn việc)"))
+    with closing(connect(path)) as db:
+        for kind, day in db.execute("SELECT kind,local_date FROM briefings WHERE status='uncertain' "
+                                    "ORDER BY local_date DESC LIMIT 3"):
+            lines.append(f"Chưa rõ đã gửi · {KINDS[kind]} {day}")
     return "\n".join(lines) + "\nDùng /start để nhận tin. Thay giờ bằng off để tắt."
 
 
@@ -69,16 +73,19 @@ def warning(path: Path, clock: str) -> str:
     return ""
 
 
-def _render(db, kind: str, day: date, only_open: bool) -> Bulletin | None:
+def _render(db, kind: str, day: date, only_open: bool, stamp: int = 0) -> Bulletin | None:
     start = int(datetime.combine(day, time.min, VIETNAM).timestamp())
     key = day.isoformat()
     if kind == "morning":
-        late = db.execute("SELECT count(*) FROM tasks WHERE is_done=0 AND skipped=0 AND due_date<?",
-                          (key,)).fetchone()[0]
+        late = db.execute("""
+            SELECT count(*) FROM tasks WHERE is_done=0 AND skipped=0
+            AND (due_date<? OR (due_date=? AND due_at_utc<?))
+        """, (key, key, stamp)).fetchone()[0]
         lines = [f"Chào buổi sáng! Có {late} việc quá hạn."]
         for title, due, deadline in db.execute("""
                 SELECT title,due_date,due_at_utc FROM tasks WHERE is_done=0 AND skipped=0
-                ORDER BY due_date,due_at_utc IS NULL,due_at_utc,id LIMIT 3"""):
+                ORDER BY CASE WHEN due_date<? OR (due_date=? AND due_at_utc<?) THEN 1 ELSE 0 END,
+                         due_date,due_at_utc IS NULL,due_at_utc,id LIMIT 3""", (key, key, stamp)):
             when = local_time(deadline) if deadline is not None else due
             lines.append(f"• {title[:150]} · {when}")
         if len(lines) == 1:
@@ -132,7 +139,7 @@ def claim(path: Path, owner_id: int, now: datetime) -> Bulletin | None:
                 continue
             quiet = settings.get("quiet")
             if not is_quiet(quiet, clock) and not is_quiet(quiet, local.strftime("%H:%M")):
-                result = _render(db, kind, day, setting.endswith(" open"))
+                result = _render(db, kind, day, setting.endswith(" open"), stamp)
                 if result:
                     return result
             db.execute("UPDATE briefings SET status='skipped' WHERE kind=? AND local_date=?",

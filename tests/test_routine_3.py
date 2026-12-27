@@ -74,6 +74,42 @@ class BriefingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.execute("SELECT fire_utc FROM reminders").fetchone()[0], 1800000000)
             self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
 
+    async def test_cross_quiet_boundary(self):
+        from unittest.mock import patch
+        set_quiet(self.path, "22:00 07:00")
+        configure(self.path, "evening 21:59")
+        create_reminder(self.path, self.now, title="Explicit", minutes=59)
+        with patch("delivery.monotonic", side_effect=[0, 2]):
+            await self.scan(self.now.replace(minute=59, second=59))
+        self.bot.send_message.assert_awaited_once()
+
+    async def test_overdue_hours(self):
+        configure(self.path, "morning 07:00")
+        create_reminder(self.path, self.now.replace(hour=4), title="Old",
+                        due_at="2027-01-04 06:00", before=30)
+        for i in range(3):
+            self.store.add("Late", self.now.date() - timedelta(days=i+1))
+        self.store.add("Upcoming", self.now.date())
+        await self.scan(self.now.replace(hour=7))
+        text = self.bot.send_message.await_args.kwargs["text"]
+        self.assertIn("4 việc quá hạn", text)
+        self.assertIn("Upcoming", text)
+
+    async def test_uncertain_briefing(self):
+        configure(self.path, "evening 21:00")
+        self.bot.send_message.side_effect = TimeoutError()
+        await self.scan(self.now)
+        self.assertIn("Chưa rõ", configure(self.path, ""))
+        await self.scan(self.now)
+        self.bot.send_message.assert_awaited_once()
+
+    async def test_empty_evening_opt_in(self):
+        configure(self.path, "evening 21:00")
+        await self.scan(self.now)
+        self.bot.send_message.assert_awaited_once()
+        self.assertIn("hoàn thành 0", self.bot.send_message.await_args.kwargs["text"])
+        self.assertIsNone(self.bot.send_message.await_args.kwargs["reply_markup"])
+
     async def test_morning(self):
         configure(self.path, "morning 07:00")
         for i in range(4):

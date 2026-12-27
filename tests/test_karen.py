@@ -102,6 +102,30 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.click(button.callback_data)
         self.assertEqual(self.stored_tasks()[0][-1], 1)
 
+    async def test_monday_snooze_restart_and_finish(self):
+        from datetime import timedelta
+        from delivery import dispatch_due, recover
+        await self.command("/start")
+        await self.command("/repeat 2 15:01 Họp")
+        bot = AsyncMock()
+        self.now += timedelta(minutes=1)
+        await dispatch_due(self.database, bot, OWNER_ID, self.now)
+        buttons = bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0]
+        self.assertEqual([b.text for b in buttons], ["Xong", "Hoãn 15 phút", "Bỏ lần này"])
+        await self.click(buttons[1].callback_data)
+        self.connect_dispatcher()
+        recover(self.database)
+        await self.click(buttons[1].callback_data)
+        pending = (await self.command("/reminders"))[0].text
+        self.assertEqual(pending.count("15:16"), 1)
+        self.assertIn("2026-12-21 15:01", pending)
+        self.now += timedelta(minutes=15)
+        await dispatch_due(self.database, bot, OWNER_ID, self.now)
+        new = bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0]
+        await self.click(new[0].callback_data)
+        self.assertEqual(self.stored_tasks()[0][-1], 1)
+        self.assertIn("2026-12-21 15:01", (await self.command("/reminders"))[0].text)
+
     async def test_daily_controls(self):
         from delivery import dispatch_due
         await self.command("/start")

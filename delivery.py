@@ -1,9 +1,9 @@
 import asyncio
 import logging
 import sqlite3
-import time
+from time import monotonic
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from aiogram import Bot
@@ -70,9 +70,14 @@ def _finish(path: Path, batch: list[sqlite3.Row] | briefings.Bulletin, status: s
             """, (status, status, retry_at, batch.kind, batch.day.isoformat()))
             return
         db.executemany("""
-            UPDATE reminders SET status=CASE WHEN ?='pending' AND attempts>=4 THEN 'failed' ELSE ? END,
+            UPDATE reminders SET status=CASE
+                WHEN ?='pending' AND EXISTS (
+                    SELECT 1 FROM tasks t LEFT JOIN series s ON s.id=t.series_id
+                    WHERE t.id=reminders.task_id AND (t.is_done OR t.skipped OR s.active=0)
+                ) THEN 'cancelled'
+                WHEN ?='pending' AND attempts>=4 THEN 'failed' ELSE ? END,
                 retry_utc=? WHERE id=? AND status='sending'
-        """, [(status, status, retry_at, r["id"]) for r in batch])
+        """, [(status, status, status, retry_at, r["id"]) for r in batch])
 
 
 def _message(batch: list[sqlite3.Row], stamp: int) -> tuple[str, InlineKeyboardMarkup | None]:
@@ -98,7 +103,7 @@ def _message(batch: list[sqlite3.Row], stamp: int) -> tuple[str, InlineKeyboardM
 
 
 async def dispatch_due(path: Path, bot: Bot, owner_id: int, now: datetime) -> int:
-    started = time.monotonic()
+    started = monotonic()
     stamp = int(now.timestamp())
     await asyncio.to_thread(advance, path, now)
     sent = 0
@@ -107,7 +112,8 @@ async def dispatch_due(path: Path, bot: Bot, owner_id: int, now: datetime) -> in
         if batch:
             text, keyboard = _message(batch, stamp)
         else:
-            batch = await asyncio.to_thread(briefings.claim, path, owner_id, now)
+            elapsed = max(0, monotonic() - started)
+            batch = await asyncio.to_thread(briefings.claim, path, owner_id, now + timedelta(seconds=elapsed))
             if batch is None:
                 break
             text = batch.text
@@ -121,7 +127,7 @@ async def dispatch_due(path: Path, bot: Bot, owner_id: int, now: datetime) -> in
             await bot.send_message(chat_id=owner_id, text=text, reply_markup=keyboard, parse_mode=None)
         except TelegramRetryAfter as exc:
             status = "pending"
-            retry_at = stamp + int(time.monotonic() - started) + max(INTERVAL, exc.retry_after)
+            retry_at = stamp + int(monotonic() - started) + max(INTERVAL, exc.retry_after)
         except (TelegramBadRequest, TelegramForbiddenError):
             status = "failed"
         except Exception as exc:

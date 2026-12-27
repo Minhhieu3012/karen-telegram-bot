@@ -132,6 +132,9 @@ def act(path: Path, reminder_id: int, revision: int, action: str, now: datetime)
         if action == "done":
             return complete_in(db, row[0], now)[1]
         if action == "later":
+            if db.execute("SELECT 1 FROM tasks t JOIN series s ON s.id=t.series_id "
+                          "WHERE t.id=? AND s.active=0", (row[0],)).fetchone():
+                return False
             return bool(db.execute("""
                 UPDATE OR IGNORE reminders SET fire_utc=?,revision=revision+1,status='pending',
                     attempts=0,retry_utc=0 WHERE id=?

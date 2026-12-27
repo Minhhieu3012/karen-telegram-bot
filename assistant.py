@@ -496,7 +496,7 @@ class KarenAssistant:
                     and not re.search(r"\b(không|khong|đừng|dung)\s+(cần\s+)?nh[ắa]c\b", request)):
                 tools = [tool for tool in tools if tool["name"] != "add_task"]
                 system_instruction += (
-                    "\nTạo việc mới kèm nhắc trong MỘT lần set_reminder. Không truyền task_id cho việc mới. "
+                    "\nNếu lặp, dùng repeat_task. Với việc mới chỉ nhắc một lần, dùng set_reminder. Không truyền task_id cho việc mới. "
                     "Ví dụ hạn 17h ngày 2027-01-02, nhắc trước 30 phút: "
                     '{"title":"Báo cáo","due_at":"2027-01-02 17:00","before":30}. '
                     "Không truyền thêm fire_at khi có before."

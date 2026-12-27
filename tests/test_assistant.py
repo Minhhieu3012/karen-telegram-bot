@@ -114,6 +114,17 @@ class KarenAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("add_task", [tool["name"] for tool in client.calls[0].tools])
         self.assertIsNotNone(self.store.get(1).due_at_utc)
 
+    async def test_repeat_instructions(self):
+        client = FakeInteractionClient([
+            InteractionResponse(id="repeat", output_text="", function_calls=(
+                FunctionCall(id="a", name="repeat_task", arguments={"title": "QA", "clock": "08:00", "days": "2"}),
+            )),
+            InteractionResponse(id="end", output_text="OK"),
+        ])
+        await self.make_assistant(client).reply("Tạo lịch nhắc mỗi thứ Hai lúc 8h")
+        self.assertNotIn("MỘT lần set_reminder", client.calls[0].system_instruction)
+        self.assertEqual(self.store.get(1).title, "QA")
+
     async def test_reminder_tool(self):
         assistant = self.make_assistant(FakeInteractionClient([]))
         call = FunctionCall(id="a", name="set_reminder", arguments={"title": "PR", "minutes": 30})

@@ -44,6 +44,26 @@ class RepeatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(listing(self.path)), 1)
         self.assertIn("2027-01-09 08:00", listing(self.path)[0])
 
+    async def test_stopped_cannot_snooze(self):
+        sid = start_series(self.path, "Học", "08:00", "daily", self.now - timedelta(minutes=1))
+        await dispatch_due(self.path, self.bot, 7, self.now)
+        stop_series(self.path, sid)
+        self.assertFalse(act(self.path, 1, 0, "later", self.now))
+        self.assertTrue(act(self.path, 1, 0, "done", self.now))
+
+    async def test_stop_mid_send(self):
+        from aiogram.exceptions import TelegramRetryAfter
+        from aiogram.methods import SendMessage
+        sid = start_series(self.path, "Học", "08:00", "daily", self.now - timedelta(minutes=1))
+
+        async def stop(**kwargs):
+            stop_series(self.path, sid)
+            raise TelegramRetryAfter(method=SendMessage(chat_id=7, text="a"), message="retry", retry_after=30)
+
+        self.bot.send_message.side_effect = stop
+        await dispatch_due(self.path, self.bot, 7, self.now)
+        self.assertEqual(listing(self.path), [])
+
     async def test_skip(self):
         start_series(self.path, "Học", "08:00", "2,4,6", self.now - timedelta(minutes=1))
         await dispatch_due(self.path, self.bot, 7, self.now)
