@@ -106,3 +106,11 @@ calendar date. Existing tasks do not acquire reminders automatically.
 - v3 adds series and a unique pair (series_id, local_date) for each original occurrence. Snoozing changes only the pending alert. Moving an occurrence preserves its original key. Skipped items are excluded from open tasks and completion counts.
 - v4 stores one briefing per kind and Vietnam date. A reservation is committed before sending. Interrupted sends become uncertain on restart. Only a confirmed rate limit triggers automatic retries.
 - The same verified SQLite backup procedure runs before upgrading any earlier supported schema. Stop the bot before restoring backups.
+
+## Memory (v5)
+
+The strict facts table has one current value per normalized key. IDs never
+repeat. A preview belongs to one private owner and expires after ten minutes
+or on restart. A transaction checks the original ID and revision before
+applying the change. Facts are plain text in SQLite. Protect the database
+and its backups. Removing a fact does not erase older backups.

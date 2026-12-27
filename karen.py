@@ -19,6 +19,7 @@ from aiogram.utils.token import TokenValidationError
 from dotenv import load_dotenv
 
 from delivery import delivery_loop, recover
+import memory
 import briefings
 import recurrence
 import reminders
@@ -259,6 +260,8 @@ def create_dispatcher(
         F.message.chat.type == ChatType.PRIVATE,
     )
 
+    dialog = memory.Dialog(store.path, owner_id)
+
     def vietnam_day() -> date:
         return now().astimezone(VIETNAM).date()
 
@@ -377,6 +380,39 @@ def create_dispatcher(
         text, keyboard = render_list(store.list_open(vietnam_day()), show_ids=show_ids)
         await message.answer(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
 
+    async def local_memory(message: Message) -> bool:
+        result = dialog.handle(message.text, message.from_user.id, int(now().timestamp()))
+        if result is None:
+            return False
+        text, token = result
+        keyboard = None
+        if token:
+            keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="Đồng ý", callback_data=f"fact:{token}"),
+                InlineKeyboardButton(text="Hủy", callback_data=f"cancel:{token}"),
+            ]])
+        for chunk in split_telegram_message(text):
+            await message.answer(chunk, reply_markup=keyboard)
+        return True
+
+    @dispatcher.message(Command("remember", "memories", "forget"))
+    async def memory_command(message: Message) -> None:
+        await local_memory(message)
+
+    @dispatcher.callback_query(F.data.regexp(r"(?:fact|cancel):[a-f0-9]{24}\Z"))
+    async def memory_button(callback: CallbackQuery) -> None:
+        action, token = callback.data.split(":")
+        if action == "cancel" and dialog.pending and dialog.pending.token == token:
+            dialog.pending = None
+            result = "Đã hủy."
+        elif action == "fact":
+            result = dialog.confirm(token, callback.from_user.id, int(now().timestamp()))
+        else:
+            result = memory.STALE
+        await callback.answer()
+        if isinstance(callback.message, Message):
+            await callback.message.answer(result)
+
     @dispatcher.message(Command("reset"))
     async def reset_chat(message: Message) -> None:
         if assistant is not None:
@@ -394,7 +430,7 @@ def create_dispatcher(
 
     @dispatcher.message(F.text & ~F.text.startswith("/"))
     async def chat(message: Message) -> None:
-        if not message.text:
+        if not message.text or await local_memory(message):
             return
         if assistant is None:
             await message.answer(

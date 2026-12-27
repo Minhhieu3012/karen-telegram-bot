@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 
 
-VERSION = 4
+VERSION = 5
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -62,6 +62,18 @@ def migrate(db: sqlite3.Connection) -> None:
             ) STRICT
         """)
         db.execute("PRAGMA user_version = 4")
+    if version < 5:
+        db.execute("""
+            CREATE TABLE facts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key TEXT NOT NULL UNIQUE,
+                value TEXT NOT NULL,
+                share INTEGER NOT NULL CHECK(share IN (0,1)),
+                revision INTEGER NOT NULL DEFAULT 1,
+                updated_at_utc INTEGER NOT NULL
+            ) STRICT
+        """)
+        db.execute("PRAGMA user_version = 5")
 
 
 def _v1(db: sqlite3.Connection) -> None:
