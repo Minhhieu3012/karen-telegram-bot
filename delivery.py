@@ -11,6 +11,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 import briefings
+import companion
 from migrations import connect
 from reminders import local_time
 from recurrence import advance
@@ -80,10 +81,10 @@ def _finish(path: Path, batch: list[sqlite3.Row] | briefings.Bulletin, status: s
         """, [(status, status, status, retry_at, r["id"]) for r in batch])
 
 
-def _message(batch: list[sqlite3.Row], stamp: int) -> tuple[str, InlineKeyboardMarkup | None]:
+def _message(batch: list[sqlite3.Row], stamp: int, style: companion.Style) -> tuple[str, InlineKeyboardMarkup | None]:
     first = batch[0]
     late = first["fire_utc"] <= stamp - LATE_AFTER
-    lines = [f"Có {len(batch)} lời nhắc đã trễ từ 2 giờ." if late else "🔔 Karen nhắc Boss"]
+    lines = [f"Có {len(batch)} lời nhắc đã trễ từ 2 giờ." if late else ("🔔 " if style.emoji else "") + f"Karen nhắc {style.name}"]
     for row in batch[:15]:
         title = " ".join(row["title"].split())[:85 if late else 1000]
         lines.append(f"{local_time(row['fire_utc'])} · {title}")
@@ -110,7 +111,7 @@ async def dispatch_due(path: Path, bot: Bot, owner_id: int, now: datetime) -> in
     while True:
         batch = await asyncio.to_thread(_claim, path, owner_id, stamp)
         if batch:
-            text, keyboard = _message(batch, stamp)
+            text, keyboard = _message(batch, stamp, companion.load_style(path))
         else:
             elapsed = max(0, monotonic() - started)
             batch = await asyncio.to_thread(briefings.claim, path, owner_id, now + timedelta(seconds=elapsed))

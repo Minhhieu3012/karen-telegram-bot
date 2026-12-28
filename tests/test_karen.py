@@ -83,6 +83,17 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(self.database)) as db:
             return db.execute("SELECT id, title, due_date, is_done FROM tasks ORDER BY id").fetchall()
 
+    async def test_companion_style(self):
+        preview, = await self.command("Gọi mình là Hiếu <3, nói ngắn gọn")
+        self.assertIn("Gemini", preview.text)
+        self.assertIn("Boss", (await self.command("/start"))[0].text)
+        await self.command("/style name Hiếu <3")
+        await self.command("Đồng ý")
+        self.connect_dispatcher()
+        self.assertIn("Hiếu &lt;3", (await self.command("/start"))[0].text)
+        self.assertIn("Hiếu <3", (await self.command("/reset"))[0].text)
+        self.assertIn("Hiếu &lt;3", (await self.command("/add Học"))[0].text)
+
     async def test_private_chat_and_local_memory(self):
         import memory
         ai = AsyncMock()

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import memory
+import companion
 import logging
 import re
 from collections.abc import Callable
@@ -550,6 +551,7 @@ class KarenAssistant:
             current = self.now().astimezone(VIETNAM)
             today = current.date()
             system_instruction = build_system_instruction(today, self.store.list_open(today))
+            system_instruction += companion.load_style(self.store.path).instruction()
             system_instruction += f"\nGiờ Việt Nam hiện tại {current:%H:%M:%S}."
             tools = list(TOOL_DEFINITIONS)
             # Avoid committing a date-only task before the reminder has been validated.
