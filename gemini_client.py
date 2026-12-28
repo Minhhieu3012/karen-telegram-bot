@@ -152,7 +152,7 @@ class GeminiInteractionClient:
             "model": model,
             "input": input,
             "system_instruction": system_instruction,
-            "tools": tools,
+            **({"tools": tools} if tools else {}),
             "generation_config": {
                 "thinking_level": thinking_level,
                 "max_output_tokens": self._max_output_tokens,

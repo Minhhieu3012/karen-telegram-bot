@@ -86,3 +86,43 @@ def parse_style(text: str, style: Style) -> Style | None:
         else:
             return None
     return result
+
+
+def parse_mode(text):
+    text = phrase(text).casefold()
+    if re.fullmatch(r"(?:(?:hôm nay|tối nay|bây giờ) )?(?:(?:anh|mình|tôi) )?"
+                    r"(?:chỉ muốn |muốn |cần |chuyển sang |bật )?(?:chế độ )?"
+                    r"(?:trò chuyện|tâm sự|nói chuyện)(?: với (?:em|karen))?(?: thôi)?", text):
+        return "chat"
+    if re.fullmatch(r"(?:(?:mình|anh|tôi) )?(?:quay lại|trở lại|chuyển sang|bật) "
+                    r"(?:chế độ )?(?:làm việc|công việc)(?: thôi)?", text):
+        return "work"
+    return None
+
+
+def is_personal(text):
+    return bool(re.search(r"\b(mệt|buồn|cô đơn|áp lực|lo lắng|chán nản|tâm sự|kiệt sức|"
+                          r"thất vọng|lắng nghe|stress|bế tắc|tổn thương|nhớ nhà)\b", text, re.I))
+
+
+def mode_for(path):
+    with closing(connect(path)) as db:
+        row = db.execute("SELECT value FROM assistant_state WHERE key='mode'").fetchone()
+        return row[0] if row else "work"
+
+
+def set_mode(path, mode):
+    if mode not in ("chat", "work"):
+        raise ValueError("Chế độ không hợp lệ")
+    with closing(connect(path)) as db, db:
+        clear_session(db)
+        db.execute("INSERT OR REPLACE INTO assistant_state VALUES ('mode', ?)", (mode,))
+
+
+CHAT_PROMPT = (
+    "Bạn là Karen, xưng em, trò chuyện bằng tiếng Việt. Lắng nghe trước, đáp lại điều người dùng "
+    "vừa kể bằng lời tự nhiên. Đừng biến tâm sự thành danh sách việc, chẩn đoán hay giảng giải. "
+    "Chỉ khuyên khi được hỏi. Khi chưa rõ, hỏi nhẹ nhàng một câu, không dồn hỏi. "
+    "Không có quyền xem hay sửa công việc. Không nói rằng đã thực hiện thao tác. "
+    "Nếu cần quản lý việc, gợi ý nói ‘Quay lại làm việc’."
+)

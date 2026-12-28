@@ -195,6 +195,7 @@ def render_start(ai_enabled: bool, style: companion.Style = companion.Style()) -
         "• <code>/list</code> — Xem danh sách việc đang mở (Hôm nay, Sắp tới, Còn dang dở)",
         "• Bấm nút <b>Xong</b> trong danh sách để đánh dấu hoàn thành ngay",
         "• Nhắn “Nhớ giúp mình mục tiêu TOEIC 800” hoặc “Em nhớ gì về anh?”",
+        "• Nhắn “Mình muốn tâm sự” để trò chuyện hoặc “Quay lại làm việc” · /chat và /work",
         "• Thử “Gọi mình là Hiếu, nói ngắn gọn” hoặc /style để xem thiết lập.",
         "• /remember, /memories, /forget · /private on hoặc off",
         "• <code>/reset</code> — Bắt đầu cuộc trò chuyện mới với em",
@@ -399,6 +400,25 @@ def create_dispatcher(
         text, keyboard = render_list(store.list_open(vietnam_day()), show_ids=show_ids, name=nickname())
         await message.answer(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
 
+    async def switch_mode(message, mode):
+        nonlocal pending_style
+        pending_style = dialog.pending = dialog.focus_id = None
+        companion.set_mode(store.path, mode)
+        if mode == "work":
+            text = "Em đã quay lại chế độ làm việc."
+        else:
+            text = (f"Em nghe đây, {nickname()}. Em sẽ không xem hay sửa việc khi mình tâm sự. "
+                    "Khi cần, cứ nói “Quay lại làm việc” nhé.")
+        if memory.is_private(store.path):
+            text += " " + memory.privacy_status(store.path)
+        elif assistant is None:
+            text += " Gemini chưa được cấu hình nên em chưa thể trò chuyện AI. Lệnh cục bộ vẫn dùng được."
+        await message.answer(text)
+
+    @dispatcher.message(Command("chat", "work"))
+    async def mode_command(message: Message, command: CommandObject):
+        await switch_mode(message, command.command)
+
     async def local_style(message: Message, args=None) -> bool:
         nonlocal pending_style
         stamp = int(now().timestamp())
@@ -486,7 +506,12 @@ def create_dispatcher(
 
     @dispatcher.message(F.text & ~F.text.startswith("/"))
     async def chat(message: Message) -> None:
-        if not message.text or await local_style(message) or await local_memory(message):
+        if not message.text:
+            return
+        if mode := companion.parse_mode(message.text):
+            await switch_mode(message, mode)
+            return
+        if await local_style(message) or await local_memory(message):
             return
         if memory.is_private(store.path):
             await message.answer(memory.privacy_status(store.path))

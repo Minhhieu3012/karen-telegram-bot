@@ -311,6 +311,10 @@ def _serialize_task(task: Task) -> dict[str, Any]:
     }
 
 
+def tools_for_mode(mode: str) -> list[dict]:
+    return list(TOOL_DEFINITIONS) if mode == "work" else []
+
+
 class KarenAssistant:
     def __init__(
         self,
@@ -393,6 +397,8 @@ class KarenAssistant:
     def _execute_tool(
         self, call: FunctionCall, today: date, current_turn: int, confirmed_delete: str | None
     ) -> dict[str, Any]:
+        if companion.mode_for(self.store.path) != "work":
+            return {"ok": False, "error": "Đang trò chuyện, không thao tác công việc."}
         args = call.arguments
         if not isinstance(args, dict):
             return {"ok": False, "error": "Tham số công cụ không hợp lệ."}
@@ -550,13 +556,17 @@ class KarenAssistant:
                 return memory.privacy_status(self.store.path)
             current = self.now().astimezone(VIETNAM)
             today = current.date()
-            system_instruction = build_system_instruction(today, self.store.list_open(today))
+            mode = companion.mode_for(self.store.path)
+            personal = mode == "work" and companion.is_personal(user_text)
+            chat_only = mode == "chat" or personal
+            system_instruction = (companion.CHAT_PROMPT if chat_only else
+                                  build_system_instruction(today, self.store.list_open(today)))
             system_instruction += companion.load_style(self.store.path).instruction()
             system_instruction += f"\nGiờ Việt Nam hiện tại {current:%H:%M:%S}."
-            tools = list(TOOL_DEFINITIONS)
+            tools = tools_for_mode("chat" if chat_only else mode)
             # Avoid committing a date-only task before the reminder has been validated.
             request = normalize("NFC", user_text).casefold()
-            if (re.search(r"\b(nhắc|nhac|remind)\b", request)
+            if (not chat_only and re.search(r"\b(nhắc|nhac|remind)\b", request)
                     and re.search(r"\b(tạo|tao|thêm|them|create|add)\b", request)
                     and not re.search(r"\b(không|khong|đừng|dung)\s+(cần\s+)?nh[ắa]c\b", request)):
                 tools = [tool for tool in tools if tool["name"] != "add_task"]
@@ -568,7 +578,7 @@ class KarenAssistant:
                 )
             # Keep operational turns on the normal tool path without any memory payload.
             context = []
-            if not re.search(r"\b(nhắc|thêm|tạo|xóa|đặt|dời|hoãn|xong|bật|tắt|lịch|việc|hủy|bỏ|dừng|hoàn thành)\b", request):
+            if not chat_only and not re.search(r"\b(nhắc|thêm|tạo|xóa|đặt|dời|hoãn|xong|bật|tắt|lịch|việc|hủy|bỏ|dừng|hoàn thành)\b", request):
                 context = memory.context_for(self.store.path, set(re.findall(r"\w+", request)))
             if context:
                 tools = []
@@ -594,7 +604,7 @@ class KarenAssistant:
                 )
 
             current_input: Any = user_text
-            previous_id = saved_previous_id
+            previous_id = None if personal else saved_previous_id
             if context:
                 current_input = "Dữ liệu ký ức: [" + ",".join(context) + "]\nNgười dùng: " + user_text
                 previous_id = None
@@ -618,8 +628,10 @@ class KarenAssistant:
                         else:
                             raise
 
+                    if chat_only and response.function_calls:
+                        return "Em chưa thay đổi gì. Mình muốn tâm sự tiếp hay quay lại làm việc?"
                     if not response.function_calls:
-                        if not context and response.id and response.id.strip():
+                        if not context and not personal and response.id and response.id.strip():
                             self.store.set_state(STATE_LAST_INTERACTION_ID, response.id)
                         self._prune_expired_pending_deletes(current_turn)
                         text = (response.output_text or "").strip()
