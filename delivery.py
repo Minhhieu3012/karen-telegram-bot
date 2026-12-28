@@ -65,6 +65,8 @@ def _finish(path: Path, batch: list[sqlite3.Row] | briefings.Bulletin, status: s
             db.execute("INSERT OR REPLACE INTO assistant_state(key,value) VALUES ('reminder_retry_after',?)",
                        (str(retry_at),))
         if isinstance(batch, briefings.Bulletin):
+            if batch.kind == "checkin":
+                return
             db.execute("""
                 UPDATE briefings SET status=CASE WHEN ?='pending' AND attempts>=4 THEN 'failed' ELSE ? END,
                     retry_utc=? WHERE kind=? AND local_date=? AND status='sending'
@@ -122,6 +124,11 @@ async def dispatch_due(path: Path, bot: Bot, owner_id: int, now: datetime) -> in
                 text=f"Dời {index} · {title[:32]}",
                 callback_data=f"tomorrow:{tid}:{revision}:{batch.day.isoformat()}",
             )] for index, (tid, revision, title) in enumerate(batch.choices, 1)]
+            if batch.checkin_token:
+                buttons.append([
+                    InlineKeyboardButton(text=label, callback_data=f"checkin:{action}:{batch.checkin_token}")
+                    for label, action in (("Tạm dừng 7 ngày", "pause"), ("Tắt", "off"))
+                ])
             keyboard = InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
         retry_at = 0
         try:

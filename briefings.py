@@ -5,6 +5,8 @@ from pathlib import Path
 
 from migrations import connect
 from companion import read_style
+import checkins
+from checkins import is_quiet
 from recurrence import parse_clock
 from reminders import local_time
 from tasks import TaskStore, VIETNAM
@@ -18,6 +20,7 @@ class Bulletin:
     day: date
     text: str
     choices: list[tuple[int, int, str]]
+    checkin_token: str | None = None
 
 
 def configure(path: Path, args: str, now: datetime | None = None) -> str:
@@ -65,15 +68,6 @@ def set_quiet(path: Path, args: str) -> str:
         store.set_state("quiet", " ".join(times))
     setting = store.get_state("quiet") or "Tắt"
     return f"Giờ yên tĩnh · {setting}. Lời nhắc đặt giờ cụ thể vẫn gửi."
-
-
-def is_quiet(setting: str | None, clock: str) -> bool:
-    if not setting:
-        return False
-    start, end = setting.split()
-    if start < end:
-        return start <= clock < end
-    return clock >= start or clock < end
 
 
 def warning(path: Path, clock: str) -> str:
@@ -132,7 +126,7 @@ def claim(path: Path, owner_id: int, now: datetime) -> Bulletin | None:
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         settings = dict(db.execute("""SELECT key,value FROM assistant_state
-            WHERE key IN ('reminder_owner','reminder_retry_after','quiet','brief_morning','brief_evening')"""))
+            WHERE key IN ('reminder_owner','reminder_retry_after','quiet','checkin','checkin_day','brief_morning','brief_evening')"""))
         if (settings.get("reminder_owner") != str(owner_id)
                 or stamp < int(settings.get("reminder_retry_after", 0))):
             return None
@@ -155,7 +149,13 @@ def claim(path: Path, owner_id: int, now: datetime) -> Bulletin | None:
             if not is_quiet(quiet, clock) and not is_quiet(quiet, local.strftime("%H:%M")):
                 result = _render(db, kind, day, setting.endswith(" open"), stamp)
                 if result:
+                    if clock == local.strftime("%H:%M") and (extra := checkins.reserve(db, settings, local)):
+                        result.checkin_token, greeting = extra
+                        result.text += "\n\n" + greeting
                     return result
             db.execute("UPDATE briefings SET status='skipped' WHERE kind=? AND local_date=?",
                        (kind, day.isoformat()))
+        if extra := checkins.reserve(db, settings, local):
+            token, greeting = extra
+            return Bulletin("checkin", day, greeting, [], token)
     return None

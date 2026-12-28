@@ -21,6 +21,7 @@ from dotenv import load_dotenv
 from delivery import delivery_loop, recover
 import memory
 import companion
+import checkins
 import briefings
 import recurrence
 import reminders
@@ -195,6 +196,7 @@ def render_start(ai_enabled: bool, style: companion.Style = companion.Style()) -
         "• <code>/list</code> — Xem danh sách việc đang mở (Hôm nay, Sắp tới, Còn dang dở)",
         "• Bấm nút <b>Xong</b> trong danh sách để đánh dấu hoàn thành ngay",
         "• Nhắn “Nhớ giúp mình mục tiêu TOEIC 800” hoặc “Em nhớ gì về anh?”",
+        "• Thử “Mỗi tối lúc 9 giờ hỏi thăm mình” · /checkin để xem lịch",
         "• Nhắn “Mình muốn tâm sự” để trò chuyện hoặc “Quay lại làm việc” · /chat và /work",
         "• Thử “Gọi mình là Hiếu, nói ngắn gọn” hoặc /style để xem thiết lập.",
         "• /remember, /memories, /forget · /private on hoặc off",
@@ -400,6 +402,30 @@ def create_dispatcher(
         text, keyboard = render_list(store.list_open(vietnam_day()), show_ids=show_ids, name=nickname())
         await message.answer(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
 
+    async def local_checkin(message, args=None):
+        nonlocal pending_style
+        try:
+            if args is None:
+                args = checkins.parse(message.text)
+            if args is None:
+                return False
+            reply = checkins.configure(store.path, args, now())
+        except ValueError as exc:
+            reply = str(exc)
+        pending_style = dialog.pending = dialog.focus_id = None
+        await message.answer(reply)
+        return True
+
+    @dispatcher.message(Command("checkin"))
+    async def checkin_command(message: Message, command: CommandObject):
+        await local_checkin(message, (command.args or "").strip())
+
+    @dispatcher.callback_query(F.data.regexp(r"checkin:(?:pause|off):[a-f0-9]{16}\Z"))
+    async def checkin_button(callback: CallbackQuery):
+        _, action, token = callback.data.split(":")
+        result = checkins.configure(store.path, action, now(), token)
+        await callback.answer(result)
+
     async def switch_mode(message, mode):
         nonlocal pending_style
         pending_style = dialog.pending = dialog.focus_id = None
@@ -511,7 +537,7 @@ def create_dispatcher(
         if mode := companion.parse_mode(message.text):
             await switch_mode(message, mode)
             return
-        if await local_style(message) or await local_memory(message):
+        if await local_checkin(message) or await local_style(message) or await local_memory(message):
             return
         if memory.is_private(store.path):
             await message.answer(memory.privacy_status(store.path))
