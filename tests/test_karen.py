@@ -83,6 +83,36 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(self.database)) as db:
             return db.execute("SELECT id, title, due_date, is_done FROM tasks ORDER BY id").fetchall()
 
+    async def test_companion_offline_and_guard(self):
+        from delivery import dispatch_due
+        import checkins
+        import companion
+        await self.command("/start")
+        for user, chat, kind in [(77, OWNER_ID, "private"), (OWNER_ID, -42, "group")]:
+            for text in ("/chat", "/checkin daily 15:00", "Gọi mình là Hiếu", "/style friendly"):
+                self.assertEqual(await self.command(text, user, chat, kind), [])
+        self.assertEqual(companion.mode_for(self.database), "work")
+        self.assertFalse(checkins.should_check_in(self.database, self.now))
+        self.assertIn("Gemini", (await self.command("Tối nay mình chỉ muốn trò chuyện."))[0].text)
+        self.assertEqual(companion.mode_for(self.database), "chat")
+        await self.command("/add Học")
+        self.assertIn("Học", (await self.command("/list"))[0].text)
+        await self.command("Quay lại làm việc nhé")
+        self.assertEqual(companion.mode_for(self.database), "work")
+        await self.command("Mỗi ngày lúc 15:00 hỏi thăm mình nhé")
+        bot = AsyncMock()
+        await dispatch_due(self.database, bot, OWNER_ID, self.now)
+        buttons = bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[-1]
+        for user, chat, kind in [(77, OWNER_ID, "private"), (OWNER_ID, -42, "group")]:
+            self.assertEqual(await self.click(buttons[1].callback_data, user, chat, kind), [])
+        await self.click(buttons[0].callback_data)
+        self.connect_dispatcher()
+        self.assertIn("Tạm dừng", (await self.command("/checkin"))[0].text)
+        await self.click(buttons[1].callback_data)
+        self.assertIn("Tạm dừng", (await self.command("/checkin"))[0].text)
+        await self.command("Tắt hỏi thăm")
+        self.assertIn("đang tắt", (await self.command("/checkin"))[0].text)
+
     async def test_companion_style(self):
         preview, = await self.command("Gọi mình là Hiếu <3, nói ngắn gọn")
         self.assertIn("Gemini", preview.text)
