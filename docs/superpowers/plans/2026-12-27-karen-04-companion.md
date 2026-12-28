@@ -72,6 +72,6 @@
 
 ## Kết quả cục bộ
 
-- Dùng SQLite tạm, đồng hồ cố định, dispatcher aiogram và client giả. Đã kiểm tra phong cách qua restart, cô lập phiên, chặn công cụ, hạn nhắc trong lúc tạm dừng, giờ yên tĩnh, chống gửi trùng và nút cũ.
+- Đã đạt 122 kiểm thử cục bộ. Dùng SQLite tạm, đồng hồ cố định, dispatcher aiogram và client giả. Đã kiểm tra phong cách qua restart, cô lập phiên, chặn công cụ, hạn nhắc trong lúc tạm dừng, giờ yên tĩnh, chống gửi trùng và nút cũ.
 - Dùng companion.py để tránh trùng tên với profile trong thư viện chuẩn. Không đổi schema. Lưu thiết lập trong assistant_state.
 - Đã rà cấu hình CI Python 3.11–3.13. Chưa chạy GitHub Actions hoặc thử trên Telegram thật.

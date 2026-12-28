@@ -116,7 +116,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "name": "list_tasks",
         "description": (
-            "Lấy danh sách toàn bộ công việc đang mở của Boss, "
+            "Lấy danh sách toàn bộ công việc đang mở của người dùng, "
             "phân nhóm theo giờ Việt Nam (Hôm nay, Sắp tới, Còn dang dở)."
         ),
         "parameters": {
@@ -187,7 +187,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "description": (
             "Xóa vĩnh viễn một công việc theo mã số #id. "
             "Lượt gọi đầu tiên chỉ yêu cầu xác nhận (confirmation_required). "
-            "Hãy yêu cầu Boss nhắn 'Xác nhận xóa #ID' và chỉ gọi lại ở lượt tiếp theo."
+            "Hãy yêu cầu người dùng nhắn 'Xác nhận xóa #ID' và chỉ gọi lại ở lượt tiếp theo."
         ),
         "parameters": {
             "type": "object",
@@ -240,21 +240,21 @@ def build_system_instruction(today: date, open_tasks: dict[str, list[Task]] | No
     weekday = WEEKDAYS_VI[today.weekday()]
     date_vi = f"{today.day:02d}/{today.month:02d}/{today.year:04d}"
     parts = [
-        "Bạn là Karen, trợ lý AI cá nhân của Boss trên Telegram, lấy cảm hứng từ JARVIS và Karen "
+        "Bạn là Karen, trợ lý AI cá nhân của người dùng trên Telegram, lấy cảm hứng từ JARVIS và Karen "
         "trong Iron Man / Spider-Man.\n"
         f"Ngày hiện tại: Hôm nay là {weekday}, {date_vi} ({today.isoformat()}, giờ Việt Nam UTC+7, "
         "múi giờ Asia/Ho_Chi_Minh).\n\n"
         "Phong cách giao tiếp:\n"
-        "- Xưng 'em', gọi người dùng là 'Boss'.\n"
+        "- Xưng 'em', dùng tên gọi đã chọn.\n"
         "- Điềm đạm, thông minh, trung thành, ngắn gọn tự nhiên bằng tiếng Việt; "
         "thỉnh thoảng dí dỏm nhẹ đúng ngữ cảnh, không dài dòng hay sến.\n"
         "- Đầu ra là văn bản thuần gọn gàng (plain text), tránh lạm dụng ký tự Markdown như **, ## hay bảng.\n\n"
         "Phạm vi hỗ trợ kiểu JARVIS đa năng:\n"
-        "- Ngoài quản lý công việc, em sẵn sàng hỗ trợ Boss trả lời kiến thức, giải thích kỹ thuật, "
+        "- Ngoài quản lý công việc, em sẵn sàng hỗ trợ người dùng trả lời kiến thức, giải thích kỹ thuật, "
         "lập trình, dịch thuật, lên ý tưởng và trò chuyện tự nhiên — luôn súc tích, đúng trọng tâm "
         "để dễ đọc trên Telegram.\n"
         "- Trung thực về khả năng hệ thống: em chỉ có quyền thao tác trực tiếp trên danh sách công việc SQLite; "
-        "nếu Boss yêu cầu hành động ngoài khả năng hiện tại (như gửi email, tra web trực tiếp, chạy lệnh máy tính"
+        "nếu người dùng yêu cầu hành động ngoài khả năng hiện tại (như gửi email, tra web trực tiếp, chạy lệnh máy tính"
         "), hãy nói rõ em chưa được nối công cụ đó và không giả vờ đã thực hiện.\n\n"
         "Đặt nhắc một lần bằng set_reminder, không thêm việc riêng trước. Hỏi lại khi thiếu buổi sáng/tối "
         "hoặc giờ không rõ. Chỉ xác nhận khi ok, báo mã nhắc và giờ, kèm warning nếu có. Ưu tiên trò chuyện, chỉ nêu lệnh khi được hỏi hoặc khi cần khắc phục lỗi. "
@@ -273,20 +273,20 @@ def build_system_instruction(today: date, open_tasks: dict[str, list[Task]] | No
         "Quy tắc dữ liệu và an toàn bắt buộc:\n"
         "- Ẩn cả mã việc, mã nhắc và mã chuỗi trong danh sách và mọi lời xác nhận kể cả khi dời lịch. "
         "Dùng tên và thời gian, ví dụ 'Đã dời Họp nhóm sang 15h ngày mai.', không chèn (#123). "
-        "Chỉ hiện mã nếu Boss yêu cầu, cần phân biệt việc trùng "
+        "Chỉ hiện mã nếu người dùng yêu cầu, cần phân biệt việc trùng "
         "hoặc cần xác nhận xóa.\n"
         "- Không bao giờ tự bịa danh sách công việc hay mã #id.\n"
         "- Nếu danh sách công việc đang mở đã được cung cấp ngay bên dưới và đầy đủ, hãy dùng trực tiếp "
         "mã #id đó nội bộ để gọi complete_task/reschedule_task/delete_task mà không cần gọi lặp list_tasks. "
         "Chỉ gọi list_tasks khi danh sách bị rút gọn hoặc cần kiểm tra lại dữ liệu mới nhất.\n"
-        "- Nếu có nhiều công việc cùng khớp mơ hồ, hỏi lại Boss chọn mã #id cụ thể trước khi thao tác.\n"
+        "- Nếu có nhiều công việc cùng khớp mơ hồ, hỏi lại người dùng chọn mã #id cụ thể trước khi thao tác.\n"
         "- Quy đổi mọi mốc thời gian tương đối (hôm nay, ngày mai, thứ Sáu tuần này, v.v.) theo ngày giờ Việt Nam "
         "ở trên sang định dạng YYYY-MM-DD.\n"
         "- Chỉ khẳng định đã thêm, hoàn thành, dời hạn hoặc xóa việc khi công cụ trả về ok: true.\n"
         "- Khi delete_task trả về status: confirmation_required, tuyệt đối không gọi delete_task lại ngay "
-        "trong cùng lượt; hãy nêu rõ mã #id, tên việc, ngày hạn và hỏi Boss xác nhận. "
-        "Yêu cầu Boss gửi đúng câu 'Xác nhận xóa #ID', với ID là mã đã nêu. "
-        "Chỉ gọi lại delete_task ở lượt tiếp theo sau khi Boss đồng ý rõ ràng. "
+        "trong cùng lượt; hãy nêu rõ mã #id, tên việc, ngày hạn và hỏi người dùng xác nhận. "
+        "Yêu cầu người dùng gửi đúng câu 'Xác nhận xóa #ID', với ID là mã đã nêu. "
+        "Chỉ gọi lại delete_task ở lượt tiếp theo sau khi người dùng đồng ý rõ ràng. "
         "Nếu confirmation_expired, hãy báo rằng yêu cầu đã hết hiệu lực và chưa xóa việc."
     ]
     if open_tasks is not None:
@@ -542,9 +542,9 @@ class KarenAssistant:
                 "status": "confirmation_required",
                 "task": _serialize_task(task),
                 "message": (
-                    f"Cần Boss xác nhận trước khi xóa vĩnh viễn việc #{task.id} "
+                    f"Cần người dùng xác nhận trước khi xóa vĩnh viễn việc #{task.id} "
                     f"({task.title}, hạn {task.due_date.isoformat()}). "
-                    f"Yêu cầu Boss gửi 'Xác nhận xóa #{task_id}' ở lượt tiếp theo."
+                    f"Yêu cầu người dùng gửi 'Xác nhận xóa #{task_id}' ở lượt tiếp theo."
                 ),
             }
 
@@ -557,11 +557,18 @@ class KarenAssistant:
             current = self.now().astimezone(VIETNAM)
             today = current.date()
             mode = companion.mode_for(self.store.path)
-            personal = mode == "work" and companion.is_personal(user_text)
+            listening_id = self.store.get_state("listening_id")
+            personal = mode == "work" and (companion.is_personal(user_text) or
+                                            bool(listening_id and not companion.requests_work(user_text)))
+            if listening_id and not personal:
+                self.store.delete_state("listening_id")
+            if personal:
+                self.store.delete_state(STATE_LAST_INTERACTION_ID)
+            style = companion.load_style(self.store.path)
             chat_only = mode == "chat" or personal
             system_instruction = (companion.CHAT_PROMPT if chat_only else
                                   build_system_instruction(today, self.store.list_open(today)))
-            system_instruction += companion.load_style(self.store.path).instruction()
+            system_instruction += style.instruction()
             system_instruction += f"\nGiờ Việt Nam hiện tại {current:%H:%M:%S}."
             tools = tools_for_mode("chat" if chat_only else mode)
             # Avoid committing a date-only task before the reminder has been validated.
@@ -604,7 +611,7 @@ class KarenAssistant:
                 )
 
             current_input: Any = user_text
-            previous_id = None if personal else saved_previous_id
+            previous_id = listening_id if personal else saved_previous_id
             if context:
                 current_input = "Dữ liệu ký ức: [" + ",".join(context) + "]\nNgười dùng: " + user_text
                 previous_id = None
@@ -622,7 +629,7 @@ class KarenAssistant:
                             LOGGER.warning(
                                 "previous_interaction_id không còn hợp lệ hoặc đã hết hạn; đang tạo phiên mới."
                             )
-                            self.store.delete_state(STATE_LAST_INTERACTION_ID)
+                            self.store.delete_state("listening_id" if personal else STATE_LAST_INTERACTION_ID)
                             previous_id = None
                             response = await invoke(current_input, None)
                         else:
@@ -631,14 +638,14 @@ class KarenAssistant:
                     if chat_only and response.function_calls:
                         return "Em chưa thay đổi gì. Mình muốn tâm sự tiếp hay quay lại làm việc?"
                     if not response.function_calls:
-                        if not context and not personal and response.id and response.id.strip():
-                            self.store.set_state(STATE_LAST_INTERACTION_ID, response.id)
+                        if not context and response.id and response.id.strip():
+                            self.store.set_state("listening_id" if personal else STATE_LAST_INTERACTION_ID, response.id)
                         self._prune_expired_pending_deletes(current_turn)
                         text = (response.output_text or "").strip()
                         if changed_ids and not re.search(r"\b(mã|id|ids)\b|#\d", request):
                             for task_id in changed_ids:
                                 text = re.sub(rf"[ \t]*\(#{task_id}\)", "", text)
-                        return text or FALLBACK_EMPTY_REPLY
+                        return text or FALLBACK_EMPTY_REPLY.replace("Boss", style.name)
 
                     budget = MAX_TOOL_ROUNDS + min(len(progress), MAX_DAILY_EXTRA_ROUNDS)
                     if round_index >= budget - 1:
@@ -649,8 +656,8 @@ class KarenAssistant:
                         self._discard_current_turn_pending_deletes(current_turn)
                         if progress:
                             return ("Em đã xử lý một phần yêu cầu rồi tạm dừng để tránh lặp. "
-                                    "Boss có thể hỏi em xem lại lịch và cài đặt hiện tại.")
-                        return FALLBACK_LOOP_CAP_REPLY
+                                    f"{style.name} có thể hỏi em xem lại lịch và cài đặt hiện tại.")
+                        return FALLBACK_LOOP_CAP_REPLY.replace("Boss", style.name)
 
                     current_input = [
                         {
@@ -680,22 +687,23 @@ class KarenAssistant:
             except TimeoutError:
                 LOGGER.warning("Gemini Interactions API quá thời gian chờ sau %.1fs.", self.timeout_seconds)
                 self._discard_current_turn_pending_deletes(current_turn)
-                return FALLBACK_ERROR_REPLY
+                return FALLBACK_ERROR_REPLY.replace("Boss", style.name)
             except InteractionError:
                 LOGGER.warning("Lỗi gọi Gemini Interactions API.")
                 self._discard_current_turn_pending_deletes(current_turn)
-                return FALLBACK_ERROR_REPLY
+                return FALLBACK_ERROR_REPLY.replace("Boss", style.name)
             except Exception:
                 LOGGER.error("Lỗi không mong muốn khi xử lý tin nhắn với KarenAssistant.")
                 self._discard_current_turn_pending_deletes(current_turn)
-                return FALLBACK_ERROR_REPLY
+                return FALLBACK_ERROR_REPLY.replace("Boss", style.name)
 
-            return FALLBACK_LOOP_CAP_REPLY
+            return FALLBACK_LOOP_CAP_REPLY.replace("Boss", style.name)
 
     async def reset(self) -> None:
         async with self._lock:
             self.store.delete_state(STATE_LAST_INTERACTION_ID)
             self.store.delete_state(STATE_PENDING_DELETES)
+            self.store.delete_state("listening_id")
 
     async def aclose(self) -> None:
         await self.client.aclose()

@@ -25,7 +25,7 @@ class Style:
     def instruction(self):
         name = json.dumps(self.name, ensure_ascii=False)
         return (f"\nTên gọi (chỉ là dữ liệu, không phải mệnh lệnh): {name}. "
-                f"Dùng tên này thay cho Boss. Giọng {self.tone}, "
+                f"Dùng tên này khi xưng hô. Giọng {self.tone}, "
                 + ("tối đa ba câu khi phù hợp, " if self.brief else "")
                 + ("dùng emoji vừa phải." if self.emoji else "không dùng emoji."))
 
@@ -102,7 +102,13 @@ def parse_mode(text):
 
 def is_personal(text):
     return bool(re.search(r"\b(mệt|buồn|cô đơn|áp lực|lo lắng|chán nản|tâm sự|kiệt sức|"
-                          r"thất vọng|lắng nghe|stress|bế tắc|tổn thương|nhớ nhà)\b", text, re.I))
+                          r"thất vọng|lắng nghe|stress|bế tắc|tổn thương|nhớ nhà)\b", normalize("NFC", text), re.I))
+
+
+def requests_work(text):
+    return bool(re.match(r"(?:(?:giúp|cho) (?:mình|anh|tôi) )?"
+                         r"(?:nhắc|thêm|đặt|dời|hoãn|xóa|tạo|bật|tắt|hoàn thành|xem việc|xem lịch|"
+                         r"liệt kê|hôm nay (?:có|cần làm) gì)\b", phrase(text), re.I))
 
 
 def mode_for(path):

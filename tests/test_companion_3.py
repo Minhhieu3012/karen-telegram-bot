@@ -69,6 +69,20 @@ class CheckinTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(rows[0][0].callback_data.startswith("tomorrow:"))
         self.assertEqual([b.text for b in rows[-1]], ["Tạm dừng 7 ngày", "Tắt"])
 
+    def test_exact_pause_and_reminder_intent(self):
+        self.configure("daily 21:00")
+        moment = self.now + timedelta(seconds=20)
+        checkins.configure(self.path, "pause", moment)
+        self.assertFalse(checkins.should_check_in(self.path, moment + timedelta(days=7, seconds=-1)))
+        self.assertTrue(checkins.should_check_in(self.path, moment + timedelta(days=7)))
+        self.assertIsNone(checkins.parse("Mỗi ngày lúc 8 giờ nhắc mình hỏi thăm mẹ"))
+        self.assertEqual(checkins.parse("Hỏi thăm mình lúc 9 giờ tối hàng ngày"), "daily 21:00")
+
+    def test_ambiguous_interval(self):
+        for days in ("hai", "2"):
+            with self.assertRaises(ValueError):
+                checkins.parse(f"Hỏi thăm mình lúc 9 giờ mỗi {days} ngày")
+
     def test_natural_schedule(self):
         self.assertEqual(checkins.parse("Mỗi tối lúc 9 giờ hỏi thăm mình nhé"), "daily 21:00")
         self.assertEqual(checkins.parse("Hỏi thăm anh lúc 20:30 mỗi thứ Hai và Chủ nhật"), "2,CN 20:30")

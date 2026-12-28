@@ -52,6 +52,20 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("SECRET_TASK", client.calls[0].system_instruction)
             self.assertIsNone(self.store.get(2))
 
+    async def test_continuation(self):
+        from unicodedata import normalize
+        fake = FakeInteractionClient([InteractionResponse(id=str(i), output_text="OK") for i in range(4)])
+        ai = KarenAssistant(self.store, fake)
+        await ai.reply(normalize("NFD", "Hôm nay mình mệt quá"))
+        await ai.reply("Vì chuyện hôm qua ấy")
+        for call in fake.calls:
+            self.assertFalse(bool(call.tools))
+            self.assertNotIn("SECRET_TASK", call.system_instruction)
+        self.assertEqual(fake.calls[1].previous_interaction_id, "0")
+        await ai.reply("Nhắc mình họp lúc 8 giờ mai")
+        self.assertIsNone(fake.calls[2].previous_interaction_id)
+        self.assertTrue(fake.calls[2].tools)
+
     def test_natural_mode(self):
         self.assertEqual(companion.parse_mode("Tối nay mình chỉ muốn trò chuyện."), "chat")
         self.assertEqual(companion.parse_mode("Quay lại làm việc nhé"), "work")

@@ -24,6 +24,8 @@ def parse(text):
         return "off"
     if text in ("lịch hỏi thăm", "đang hỏi thăm lúc nào?", "xem lịch hỏi thăm"):
         return ""
+    if re.search(r"\bnhắc\b", text):
+        return None
     if not re.search(r"\bhỏi thăm\b", text) or not re.match(r"(?:hỏi thăm|mỗi |hằng |hàng |lúc |bật hỏi thăm)", text):
         return None
     # Only recognize a request to check in with the owner, never infer a schedule for someone else.
@@ -35,6 +37,9 @@ def parse(text):
     rest = " ".join((text[:found.start()] + " " + text[found.end():]).split())
     if re.search(r"\b(tối|chiều)\b", rest) and 1 <= hour < 12:
         hour += 12
+    if (re.search(r"\bmỗi\s+\S+\s+ngày\b", rest)
+            or ("thứ" not in rest and re.search(r"\b(?:hai|ba|tư|năm|sáu|bảy|\d+)\b", rest))):
+        raise ValueError(HELP)
     rest = re.sub(r"\b(?:mỗi|hằng|hàng|ngày|buổi|sáng|chiều|tối|thứ)\b", "", rest).strip()
     days = []
     if rest:
@@ -101,7 +106,7 @@ def due(settings, local):
     clock = local.strftime("%H:%M")
     if (clock != data["clock"] or local.weekday() not in weekdays_for(data["days"])
             or is_quiet(settings.get("quiet"), clock)
-            or local.replace(second=0, microsecond=0).timestamp() < data["until"]
+            or local.timestamp() < data["until"]
             or settings.get("checkin_day", "") >= local.date().isoformat()):
         return None
     return data["token"]

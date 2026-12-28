@@ -114,3 +114,18 @@ repeat. A preview belongs to one private owner and expires after ten minutes
 or on restart. A transaction checks the original ID and revision before
 applying the change. Facts are plain text in SQLite. Protect the database
 and its backups. Removing a fact does not erase older backups.
+
+## Companion (schema v5)
+
+Existing assistant_state holds style, mode, listening_id, checkin and
+checkin_day. A style preview is held in memory for at most ten minutes of
+validity and is never submitted for AI confirmation. A confirmed style is
+included in AI requests. The listening reference supports follow-up turns
+without reusing the task conversation. Reset, privacy changes and memory
+changes clear both references. There is no local mood history.
+
+Check-ins default to off. The schedule stores weekdays, Vietnam clock time,
+a UTC pause deadline and a button token that rotates on each schedule change.
+A transaction reserves the local date before sending a standalone greeting
+or appending it to a matching briefing. A failed attempt still consumes that
+day to avoid duplicates. The next scan will not replay a missed greeting.

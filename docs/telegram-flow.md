@@ -135,3 +135,20 @@ Khi cần, dùng lệnh và nút dự phòng.
 2. **Bỏ lần này** bỏ một kỳ của chuỗi. Với lời nhắc đơn, nút này bỏ lời nhắc và giữ việc đang mở.
 3. Bật `/briefing morning 07:00` và `/briefing evening 21:00 open`. Bỏ `open` nếu muốn nhận tổng kết cả ngày trống. Nút dời chỉ áp dụng cho việc đã chọn trong ngày gửi bản tin.
 4. `/quiet 22:00 07:00` chặn bản tin ban đêm. Các lời nhắc đặt giờ rõ ràng vẫn gửi. Xem thiết lập bằng `/briefing`, `/quiet`. Tắt riêng bằng `/briefing evening off`, `/briefing morning off`, `/quiet off`.
+
+## Trò chuyện đồng hành
+
+- Nhắn “Gọi mình là Hiếu, nói ngắn gọn. Tối nay mình chỉ muốn trò chuyện.”
+  Karen chuyển sang tâm sự ngay. Kiểm tra tên và phong cách sẽ gửi cho Gemini rồi
+  trả lời “Đồng ý” trong 10 phút để lưu, hoặc “Hủy” để giữ cách xưng hô cũ.
+- Trong lúc tâm sự, Karen không đưa danh sách việc vào yêu cầu AI, không cấp
+  công cụ và vẫn nhận lệnh cục bộ. Nhắn “Quay lại làm việc” để bắt đầu phiên
+  mới. Chế độ này không tự hết hạn vào nửa đêm. Để ngừng gửi tin cho Gemini,
+  hãy bật chế độ riêng tư.
+- Khi nhận ra lời tâm sự trong lúc làm việc, Karen tách mạch trò chuyện đó
+  khỏi phiên công việc. Ví dụ “Hôm nay mình mệt quá”, rồi “Vì chuyện hôm qua ấy”.
+  Yêu cầu rõ như “Nhắc mình học lúc 8 giờ mai” sẽ trở về luồng công việc.
+  Câu tự do có thể không được nhận ra. Dùng /chat để chủ động tách phiên.
+- Gửi /start một lần rồi nhắn “Mỗi tối lúc 9 giờ hỏi thăm mình nhé”. Có thể
+  nhắn “Tạm dừng hỏi thăm 7 ngày”, “Tắt hỏi thăm” hoặc bấm nút trên tin.
+  Giờ yên tĩnh chặn hỏi thăm. Lời nhắc có giờ riêng vẫn được gửi.

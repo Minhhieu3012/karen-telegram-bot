@@ -39,6 +39,13 @@ class StyleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Hiếu <3", fake.calls[0].system_instruction)
         self.assertIn("không dùng emoji", fake.calls[0].system_instruction)
 
+    async def test_no_old_nickname(self):
+        companion.save_style(self.path, companion.Style(name="Hiếu"))
+        fake = FakeInteractionClient([InteractionResponse(id="x", output_text="")])
+        reply = await KarenAssistant(self.store, fake).reply("Chào em")
+        self.assertIn("Hiếu", reply)
+        self.assertNotIn("Boss", fake.calls[0].system_instruction)
+
     def test_options(self):
         style = companion.load_style(self.path)
         self.assertEqual(style.name, "Boss")

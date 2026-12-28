@@ -298,7 +298,7 @@ def create_dispatcher(
         try:
             title, due_date = parse_add(command.args, today)
         except ValueError as exc:
-            await message.answer(str(exc))
+            await message.answer(str(exc).replace("Boss", nickname()))
             return
 
         store.add(title, due_date)
@@ -445,11 +445,11 @@ def create_dispatcher(
     async def mode_command(message: Message, command: CommandObject):
         await switch_mode(message, command.command)
 
-    async def local_style(message: Message, args=None) -> bool:
+    async def local_style(message: Message, args=None, *, request=None) -> bool:
         nonlocal pending_style
         stamp = int(now().timestamp())
         pending, pending_style = pending_style, None
-        text = message.text
+        text = request or message.text
         if pending and companion.phrase(text).casefold() in ("đồng ý", "xác nhận", "hủy", "thôi"):
             style, created = pending
             if not 0 <= stamp - created < 600:
@@ -521,6 +521,7 @@ def create_dispatcher(
             await assistant.reset()
         else:
             store.delete_state(STATE_LAST_INTERACTION_ID)
+            store.delete_state("listening_id")
             store.delete_state(STATE_PENDING_DELETES)
         await message.answer(f"Đã làm mới cuộc trò chuyện rồi, {nickname()}. Em sẵn sàng nghe lệnh mới.")
 
@@ -533,6 +534,12 @@ def create_dispatcher(
     @dispatcher.message(F.text & ~F.text.startswith("/"))
     async def chat(message: Message) -> None:
         if not message.text:
+            return
+        parts = re.split(r"[.!]\s+", message.text, maxsplit=1)
+        if len(parts) == 2 and (mode := companion.parse_mode(parts[1])) and re.match(
+                r"(?:gọi |nói |trả lời )", companion.phrase(parts[0]), re.I):
+            await switch_mode(message, mode)
+            await local_style(message, request=parts[0])
             return
         if mode := companion.parse_mode(message.text):
             await switch_mode(message, mode)
@@ -624,7 +631,9 @@ def create_dispatcher(
             else:
                 title, changed = None, False
             if changed and title is not None:
-                await callback.answer(f"Em đã đánh dấu {shorten(title, 150)} là hoàn thành, {nickname()}.")
+                prefix = "Em đã đánh dấu "
+                suffix = f" là hoàn thành, {nickname()}."
+                await callback.answer(prefix + shorten(title, 200 - _utf16_len(prefix + suffix)) + suffix)
             elif title is not None:
                 await callback.answer(f"{nickname()}, việc này đã xong rồi ạ.")
             else:

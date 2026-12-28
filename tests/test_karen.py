@@ -113,6 +113,26 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.command("Tắt hỏi thăm")
         self.assertIn("đang tắt", (await self.command("/checkin"))[0].text)
 
+    async def test_companion_combined_request(self):
+        import companion
+        ai = AsyncMock()
+        self.connect_dispatcher(assistant=ai)
+        replies = await self.command("Gọi mình là Hiếu, nói ngắn gọn. Tối nay mình chỉ muốn trò chuyện.")
+        self.assertIn("Gemini", replies[-1].text)
+        self.assertEqual(companion.mode_for(self.database), "chat")
+        self.assertEqual(companion.load_style(self.database).name, "Boss")
+        await self.command("Đồng ý nhé")
+        self.assertEqual(companion.load_style(self.database).name, "Hiếu")
+        self.assertTrue(companion.load_style(self.database).brief)
+        ai.reply.assert_not_awaited()
+
+    async def test_companion_long_name(self):
+        await self.command("/style name " + "H"*32)
+        await self.command("Đồng ý")
+        await self.command("/add " + "x"*180)
+        answer, _ = await self.click("done2:1")
+        self.assertLessEqual(len(answer.text.encode("utf-16-le")) // 2, 200)
+
     async def test_companion_style(self):
         preview, = await self.command("Gọi mình là Hiếu <3, nói ngắn gọn")
         self.assertIn("Gemini", preview.text)
@@ -123,6 +143,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Hiếu &lt;3", (await self.command("/start"))[0].text)
         self.assertIn("Hiếu <3", (await self.command("/reset"))[0].text)
         self.assertIn("Hiếu &lt;3", (await self.command("/add Học"))[0].text)
+        self.assertIn("Hiếu <3", (await self.command("/add"))[0].text)
 
     async def test_private_chat_and_local_memory(self):
         import memory
