@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 
 
-VERSION = 7
+VERSION = 8
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -99,6 +99,17 @@ def migrate(db: sqlite3.Connection, *, target: int = VERSION) -> None:
             start_utc INTEGER NOT NULL, end_utc INTEGER NOT NULL CHECK(end_utc>start_utc)) STRICT""")
         db.execute("CREATE INDEX busy_start ON busy_slots(start_utc)")
         db.execute("PRAGMA user_version = 7")
+    if version < 8 <= target:
+        db.execute("ALTER TABLE series ADD COLUMN habit INTEGER NOT NULL DEFAULT 0 CHECK(habit IN (0,1))")
+        db.execute("ALTER TABLE briefings RENAME TO old_briefings")
+        db.execute("""CREATE TABLE briefings (
+            kind TEXT NOT NULL CHECK(kind IN ('morning','evening','weekly')),
+            local_date TEXT NOT NULL, status TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 1, retry_utc INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(kind,local_date)) STRICT""")
+        db.execute("INSERT INTO briefings SELECT kind,local_date,status,attempts,retry_utc FROM old_briefings")
+        db.execute("DROP TABLE old_briefings")
+        db.execute("PRAGMA user_version = 8")
 
 
 def _v1(db: sqlite3.Connection) -> None:

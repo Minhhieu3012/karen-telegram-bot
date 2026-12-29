@@ -5,6 +5,8 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from tasks import VIETNAM
 
 import planning
+import progress
+import recurrence
 from checkins import DAYS
 from companion import phrase
 from migrations import connect
@@ -25,6 +27,19 @@ def days_for(text):
 def intent(raw):
     text = phrase(raw)
     lower = text.casefold()
+    if lower.rstrip("?") in ("tuần này mình làm được gì", "tuần này anh làm được gì", "tiến độ tuần này",
+                              "xem báo cáo tuần", "báo cáo tuần", "xem tiến độ tuần này"):
+        return "week", ""
+    if lower in ("đề xuất lịch học bù", "xếp lịch học bù", "lập lịch học bù"):
+        return "week", "makeup"
+    if lower == "tắt báo cáo tuần":
+        return "week", "off"
+    if m := re.fullmatch(r"(?:bật|gửi) báo cáo tuần(?: (?:mỗi )?chủ nhật)? lúc (\d\d:\d\d)", lower):
+        return "week", m[1]
+    if m := re.fullmatch(r"(?:tạo|thêm|đặt) thói quen (.+?) lúc (\d\d:\d\d) (.+)", text, re.I):
+        return "habit", f"{days_for(m[3].casefold())} {m[2]} {m[1]}"
+    if re.match(r"(?:tạo|thêm|đặt) thói quen\b", lower):
+        raise ValueError("Ví dụ “Tạo thói quen đọc sách lúc 20:00 mỗi thứ Hai, Tư và Sáu”.")
     if lower in ("duyệt kế hoạch", "duyệt lịch", "xác nhận kế hoạch"):
         return "plan", "approve"
     if lower in ("hủy kế hoạch", "hủy bản nháp"):
@@ -77,6 +92,20 @@ def edit(path, args):
 
 
 async def handle(path, command, args, now, assistant):
+    if command == "habit":
+        parts = args.split(maxsplit=2)
+        if len(parts) != 3 or len(parts[2]) > 100:
+            raise ValueError("Ví dụ /habit 2,4,6 20:00 Đọc sách")
+        days, clock, title = parts
+        recurrence.start_series(path, title, clock, days, now, habit=True)
+        return f"Đã tạo thói quen {title} lúc {clock}. Dùng /repeat để quản lý lịch lặp.", None
+    if command == "week":
+        if args == "makeup":
+            return render(progress.makeup(path, now), "Duyệt sẽ dời buổi cũ và thay lời nhắc bằng giờ bắt đầu mới.")
+        if args:
+            return progress.configure(path, args), None
+        day = now.astimezone(VIETNAM).date()
+        return progress.weekly_report(path, day - timedelta(days=day.weekday()), now), None
     if command == "plan":
         return await plan_request(path, args, now, assistant)
     if command == "availability":

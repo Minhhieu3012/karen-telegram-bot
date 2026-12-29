@@ -199,6 +199,8 @@ def render_start(ai_enabled: bool, style: companion.Style = companion.Style()) -
         "• Nhắn “Nhớ giúp mình mục tiêu TOEIC 800” hoặc “Em nhớ gì về anh?”",
         "• Thử “Mỗi tối lúc 9 giờ hỏi thăm mình” · /checkin để xem lịch",
         "• Nhắn “Mình muốn tâm sự” để trò chuyện hoặc “Quay lại làm việc” · /chat và /work",
+        "• Thử “Mình rảnh mỗi ngày từ 19h đến 21h” rồi “Chia kế hoạch học FastAPI thành 14 buổi, mỗi buổi 60 phút”.",
+        "• /availability · /edit · /plan · /habit · /week — Giờ rảnh, sửa việc, kế hoạch, thói quen và báo cáo tuần",
         "• Thử “Gọi mình là Hiếu, nói ngắn gọn” hoặc /style để xem thiết lập.",
         "• /remember, /memories, /forget · /private on hoặc off",
         "• <code>/reset</code> — Bắt đầu cuộc trò chuyện mới với em",
@@ -554,7 +556,7 @@ def create_dispatcher(
             reply = str(exc)
         await callback.answer(reply, show_alert=True)
 
-    @dispatcher.message(Command("edit", "availability", "plan"))
+    @dispatcher.message(Command("edit", "availability", "plan", "habit", "week"))
     async def planning_command(message: Message, command: CommandObject):
         await local_planning(message, (command.command, (command.args or "").strip()))
 

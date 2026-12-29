@@ -49,14 +49,14 @@ def _create(db, sid, title, fire):
     db.execute("INSERT INTO reminders(task_id,fire_utc) VALUES(?,?)", (task_id, int(fire.timestamp())))
 
 
-def start_series(path: Path, title: str, clock: str, days: str, now: datetime) -> int:
+def start_series(path: Path, title: str, clock: str, days: str, now: datetime, *, habit=False) -> int:
     if not isinstance(title, str) or not title.strip():
         raise ValueError("Thiếu tên việc.")
     anchor = datetime.combine(now.astimezone(VIETNAM).date(), parse_clock(clock), VIETNAM)
     fire = next_occurrence(anchor, weekdays_for(days), now)
     with closing(connect(path)) as db, db:
-        sid = db.execute("INSERT INTO series(title,days,next_fire) VALUES(?,?,?)",
-                         (title.strip(), days, int(fire.timestamp()))).lastrowid
+        sid = db.execute("INSERT INTO series(title,days,next_fire,habit) VALUES(?,?,?,?)",
+                         (title.strip(), days, int(fire.timestamp()), habit)).lastrowid
         _create(db, sid, title.strip(), fire)
         return sid
 

@@ -6,12 +6,14 @@ from pathlib import Path
 from migrations import connect
 from companion import read_style
 import checkins
+import progress
 from checkins import is_quiet
 from recurrence import parse_clock
 from reminders import local_time
 from tasks import TaskStore, VIETNAM
 
 KINDS = {"morning": "Sáng", "evening": "Tối"}
+LABELS = {**KINDS, "weekly": "Tuần"}
 
 
 @dataclass
@@ -53,7 +55,7 @@ def configure(path: Path, args: str, now: datetime | None = None) -> str:
     with closing(connect(path)) as db:
         for kind, day in db.execute("SELECT kind,local_date FROM briefings WHERE status='uncertain' "
                                     "ORDER BY local_date DESC LIMIT 3"):
-            lines.append(f"Chưa rõ đã gửi · {KINDS[kind]} {day}")
+            lines.append(f"Chưa rõ đã gửi · {LABELS[kind]} {day}")
     return "\n".join(lines) + "\nDùng /start để nhận tin. Thay giờ bằng off để tắt."
 
 
@@ -132,11 +134,13 @@ def claim(path: Path, owner_id: int, now: datetime) -> Bulletin | None:
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         settings = dict(db.execute("""SELECT key,value FROM assistant_state
-            WHERE key IN ('reminder_owner','reminder_retry_after','quiet','checkin','checkin_day','brief_morning','brief_evening')"""))
+            WHERE key IN ('reminder_owner','reminder_retry_after','quiet','checkin','checkin_day','brief_morning','brief_evening','brief_weekly')"""))
         if (settings.get("reminder_owner") != str(owner_id)
                 or stamp < int(settings.get("reminder_retry_after", 0))):
             return None
-        for kind in KINDS:
+        for kind in LABELS:
+            if kind == "weekly" and day.weekday() != 6:
+                continue
             setting = settings.get("brief_" + kind)
             if not setting:
                 continue
@@ -153,7 +157,13 @@ def claim(path: Path, owner_id: int, now: datetime) -> Bulletin | None:
                 continue
             quiet = settings.get("quiet")
             if not is_quiet(quiet, clock) and not is_quiet(quiet, local.strftime("%H:%M")):
-                result = _render(db, kind, day, setting.endswith(" open"), stamp)
+                if kind == "weekly":
+                    text = progress.report(db, day - timedelta(days=6), stamp)
+                    if len(text) > 1700:
+                        text = text[:1700].rsplit("\n", 1)[0] + "\nXem đầy đủ qua /week."
+                    result = Bulletin(kind, day, text, [])
+                else:
+                    result = _render(db, kind, day, setting.endswith(" open"), stamp)
                 if result:
                     if clock == local.strftime("%H:%M") and (extra := checkins.reserve(db, settings, local)):
                         result.checkin_token, greeting = extra
