@@ -14,6 +14,30 @@ Karen is a Python backend for a personal task manager on Telegram. In a private 
 
 With Gemini enabled, try `Mai thêm việc PR` to schedule a task for tomorrow. Natural-language requests also support listing, completing, rescheduling and requesting deletion. To authorize a deletion, reply `Xác nhận xóa #ID` when Karen asks, replacing `#ID` with the task number. Telegram replies are in Vietnamese.
 
+## Companion
+
+Try these messages in the owner's private chat. Settings are local and
+survive restarts. Free-form conversation requires Gemini.
+
+- “Gọi mình là Hiếu, nói ngắn gọn, không dùng emoji nhé.” Review the name
+  and style Gemini will receive in AI chats, then say “Đồng ý” within ten
+  minutes. Try “Nói chuyện chuyên nghiệp” or “Nói chuyện thân thiện”.
+- “Mình chỉ muốn tâm sự.” Karen starts a separate chat without a task
+  snapshot or AI tools. Say “Quay lại làm việc” to return, even if you
+  originally said “Tối nay”. Direct local commands and deadlines still work.
+  Private mode continues to block Gemini.
+- “Mỗi tối lúc 9 giờ hỏi thăm mình nhé.” Or “Hỏi thăm anh lúc 20:30 mỗi
+  thứ Hai và Chủ nhật”. Check-ins are off by default. After `/start`, at
+  most one local greeting per Vietnam day is attempted during the chosen
+  minute. Quiet hours apply. A briefing at the same time can carry the
+  greeting. Missed greetings are not replayed. No mood record is created.
+- “Tạm dừng hỏi thăm 7 ngày” or “Tắt hỏi thăm”. Neither changes reminders.
+
+Fallbacks: `/style`, `/style name Hiếu`, `/style professional`, `/style friendly`,
+`/style emoji off`, `/style emoji on`, `/style brief`, `/style normal`, `/chat`,
+`/work`, `/checkin`, `/checkin daily 21:00`, `/checkin 2,4,6 20:30`,
+`/checkin pause` and `/checkin off`.
+
 ## Personal memory
 
 Try “Karen ơi, nhớ giúp mình mục tiêu TOEIC 800 nhé.” Check the preview

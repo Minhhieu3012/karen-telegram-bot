@@ -11,6 +11,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 import briefings
+import companion
 from migrations import connect
 from reminders import local_time
 from recurrence import advance
@@ -64,6 +65,8 @@ def _finish(path: Path, batch: list[sqlite3.Row] | briefings.Bulletin, status: s
             db.execute("INSERT OR REPLACE INTO assistant_state(key,value) VALUES ('reminder_retry_after',?)",
                        (str(retry_at),))
         if isinstance(batch, briefings.Bulletin):
+            if batch.kind == "checkin":
+                return
             db.execute("""
                 UPDATE briefings SET status=CASE WHEN ?='pending' AND attempts>=4 THEN 'failed' ELSE ? END,
                     retry_utc=? WHERE kind=? AND local_date=? AND status='sending'
@@ -80,10 +83,10 @@ def _finish(path: Path, batch: list[sqlite3.Row] | briefings.Bulletin, status: s
         """, [(status, status, status, retry_at, r["id"]) for r in batch])
 
 
-def _message(batch: list[sqlite3.Row], stamp: int) -> tuple[str, InlineKeyboardMarkup | None]:
+def _message(batch: list[sqlite3.Row], stamp: int, style: companion.Style) -> tuple[str, InlineKeyboardMarkup | None]:
     first = batch[0]
     late = first["fire_utc"] <= stamp - LATE_AFTER
-    lines = [f"Có {len(batch)} lời nhắc đã trễ từ 2 giờ." if late else "🔔 Karen nhắc Boss"]
+    lines = [f"Có {len(batch)} lời nhắc đã trễ từ 2 giờ." if late else ("🔔 " if style.emoji else "") + f"Karen nhắc {style.name}"]
     for row in batch[:15]:
         title = " ".join(row["title"].split())[:85 if late else 1000]
         lines.append(f"{local_time(row['fire_utc'])} · {title}")
@@ -110,7 +113,7 @@ async def dispatch_due(path: Path, bot: Bot, owner_id: int, now: datetime) -> in
     while True:
         batch = await asyncio.to_thread(_claim, path, owner_id, stamp)
         if batch:
-            text, keyboard = _message(batch, stamp)
+            text, keyboard = _message(batch, stamp, companion.load_style(path))
         else:
             elapsed = max(0, monotonic() - started)
             batch = await asyncio.to_thread(briefings.claim, path, owner_id, now + timedelta(seconds=elapsed))
@@ -121,6 +124,11 @@ async def dispatch_due(path: Path, bot: Bot, owner_id: int, now: datetime) -> in
                 text=f"Dời {index} · {title[:32]}",
                 callback_data=f"tomorrow:{tid}:{revision}:{batch.day.isoformat()}",
             )] for index, (tid, revision, title) in enumerate(batch.choices, 1)]
+            if batch.checkin_token:
+                buttons.append([
+                    InlineKeyboardButton(text=label, callback_data=f"checkin:{action}:{batch.checkin_token}")
+                    for label, action in (("Tạm dừng 7 ngày", "pause"), ("Tắt", "off"))
+                ])
             keyboard = InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
         retry_at = 0
         try:

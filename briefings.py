@@ -4,6 +4,9 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 from migrations import connect
+from companion import read_style
+import checkins
+from checkins import is_quiet
 from recurrence import parse_clock
 from reminders import local_time
 from tasks import TaskStore, VIETNAM
@@ -17,6 +20,7 @@ class Bulletin:
     day: date
     text: str
     choices: list[tuple[int, int, str]]
+    checkin_token: str | None = None
 
 
 def configure(path: Path, args: str, now: datetime | None = None) -> str:
@@ -66,15 +70,6 @@ def set_quiet(path: Path, args: str) -> str:
     return f"Giờ yên tĩnh · {setting}. Lời nhắc đặt giờ cụ thể vẫn gửi."
 
 
-def is_quiet(setting: str | None, clock: str) -> bool:
-    if not setting:
-        return False
-    start, end = setting.split()
-    if start < end:
-        return start <= clock < end
-    return clock >= start or clock < end
-
-
 def warning(path: Path, clock: str) -> str:
     with closing(connect(path)) as db:
         row = db.execute("SELECT value FROM assistant_state WHERE key='quiet'").fetchone()
@@ -86,12 +81,15 @@ def warning(path: Path, clock: str) -> str:
 def _render(db, kind: str, day: date, only_open: bool, stamp: int = 0) -> Bulletin | None:
     start = int(datetime.combine(day, time.min, VIETNAM).timestamp())
     key = day.isoformat()
+    style = read_style(db)
+    name = style.name
     if kind == "morning":
         late = db.execute("""
             SELECT count(*) FROM tasks WHERE is_done=0 AND skipped=0
             AND (due_date<? OR (due_date=? AND due_at_utc<?))
         """, (key, key, stamp)).fetchone()[0]
-        lines = [f"Chào buổi sáng! Có {late} việc quá hạn."]
+        greeting = "Chào buổi sáng" if style.tone == "thân thiện" else "Kính chào"
+        lines = [f"{greeting}, {name}! Có {late} việc quá hạn."]
         for title, due, deadline in db.execute("""
                 SELECT title,due_date,due_at_utc FROM tasks WHERE is_done=0 AND skipped=0
                 ORDER BY CASE WHEN due_date<? OR (due_date=? AND due_at_utc<?) THEN 1 ELSE 0 END,
@@ -108,9 +106,9 @@ def _render(db, kind: str, day: date, only_open: bool, stamp: int = 0) -> Bullet
         WHERE is_done=0 AND skipped=0 AND due_date<=? ORDER BY due_date,id""", (key,)).fetchall()
     if only_open and not items:
         return None
-    lines = [f"Hôm nay Boss đã hoàn thành {count} việc. Còn {len(items)} việc đến hạn hoặc quá hạn."]
+    lines = [f"Hôm nay {name} đã hoàn thành {count} việc. Còn {len(items)} việc đến hạn hoặc quá hạn."]
     if items:
-        lines.append("Boss muốn dời việc nào sang ngày mai?")
+        lines.append(f"{name} muốn dời việc nào sang ngày mai?")
         lines.extend(f"{i}. {title[:120]}" for i, (_, _, title) in enumerate(items[:10], 1))
         if len(items) > 10:
             lines.append("Xem thêm qua /list ids và dời từng việc bằng /move.")
@@ -128,7 +126,7 @@ def claim(path: Path, owner_id: int, now: datetime) -> Bulletin | None:
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         settings = dict(db.execute("""SELECT key,value FROM assistant_state
-            WHERE key IN ('reminder_owner','reminder_retry_after','quiet','brief_morning','brief_evening')"""))
+            WHERE key IN ('reminder_owner','reminder_retry_after','quiet','checkin','checkin_day','brief_morning','brief_evening')"""))
         if (settings.get("reminder_owner") != str(owner_id)
                 or stamp < int(settings.get("reminder_retry_after", 0))):
             return None
@@ -151,7 +149,13 @@ def claim(path: Path, owner_id: int, now: datetime) -> Bulletin | None:
             if not is_quiet(quiet, clock) and not is_quiet(quiet, local.strftime("%H:%M")):
                 result = _render(db, kind, day, setting.endswith(" open"), stamp)
                 if result:
+                    if clock == local.strftime("%H:%M") and (extra := checkins.reserve(db, settings, local)):
+                        result.checkin_token, greeting = extra
+                        result.text += "\n\n" + greeting
                     return result
             db.execute("UPDATE briefings SET status='skipped' WHERE kind=? AND local_date=?",
                        (kind, day.isoformat()))
+        if extra := checkins.reserve(db, settings, local):
+            token, greeting = extra
+            return Bulletin("checkin", day, greeting, [], token)
     return None

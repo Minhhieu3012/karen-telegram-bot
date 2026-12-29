@@ -20,6 +20,8 @@ from dotenv import load_dotenv
 
 from delivery import delivery_loop, recover
 import memory
+import companion
+import checkins
 import briefings
 import recurrence
 import reminders
@@ -165,7 +167,7 @@ def split_telegram_message(text: str, limit: int = 4096) -> list[str]:
     return chunks
 
 
-def render_start(ai_enabled: bool) -> str:
+def render_start(ai_enabled: bool, style: companion.Style = companion.Style()) -> str:
     lines = [
         "Chào Boss, em là Karen. Em sẵn sàng quản lý công việc cho Boss.",
         "Đã bật nhận lời nhắc trong cuộc trò chuyện này.",
@@ -194,6 +196,9 @@ def render_start(ai_enabled: bool) -> str:
         "• <code>/list</code> — Xem danh sách việc đang mở (Hôm nay, Sắp tới, Còn dang dở)",
         "• Bấm nút <b>Xong</b> trong danh sách để đánh dấu hoàn thành ngay",
         "• Nhắn “Nhớ giúp mình mục tiêu TOEIC 800” hoặc “Em nhớ gì về anh?”",
+        "• Thử “Mỗi tối lúc 9 giờ hỏi thăm mình” · /checkin để xem lịch",
+        "• Nhắn “Mình muốn tâm sự” để trò chuyện hoặc “Quay lại làm việc” · /chat và /work",
+        "• Thử “Gọi mình là Hiếu, nói ngắn gọn” hoặc /style để xem thiết lập.",
         "• /remember, /memories, /forget · /private on hoặc off",
         "• <code>/reset</code> — Bắt đầu cuộc trò chuyện mới với em",
     ])
@@ -202,16 +207,16 @@ def render_start(ai_enabled: bool) -> str:
             "",
             "<i>Mẹo: Thêm <code>GEMINI_API_KEY</code> vào tệp <code>.env</code> để bật chế độ trò chuyện AI tự nhiên.</i>",
         ])
-    return "\n".join(lines)
+    return "\n".join(lines).replace("Boss", escape(style.name))
 
 
-def render_list(groups: dict[str, list[Task]], page: int = 0, *, show_ids: bool = False) -> tuple[str, InlineKeyboardMarkup | None]:
+def render_list(groups: dict[str, list[Task]], page: int = 0, *, show_ids: bool = False, name: str = "Boss") -> tuple[str, InlineKeyboardMarkup | None]:
     entries = [(section, task) for section, tasks in groups.items() for task in tasks]
     last_page = max(0, (len(entries) - 1) // TASKS_PER_PAGE)
     page = min(page, last_page)
     start = page * TASKS_PER_PAGE
     shown = entries[start : start + TASKS_PER_PAGE]
-    parts = ["Boss, em gửi danh sách việc đang mở."]
+    parts = [f"{escape(name)}, em gửi danh sách việc đang mở."]
     buttons = []
 
     for section, tasks in groups.items():
@@ -264,9 +269,16 @@ def create_dispatcher(
 
     dialog = memory.Dialog(store.path, owner_id)
 
+    pending_style = None
+
+    def nickname():
+        return companion.load_style(store.path).name
+
     @dispatcher.message.middleware()
     async def cancel_on_command(handler, event, data):
+        nonlocal pending_style
         if not event.text or event.text.startswith("/"):
+            pending_style = None
             dialog.pending = None
             dialog.focus_id = None
         return await handler(event, data)
@@ -277,7 +289,7 @@ def create_dispatcher(
     @dispatcher.message(CommandStart())
     async def start(message: Message) -> None:
         store.set_state("reminder_owner", str(owner_id))
-        text = render_start(ai_enabled=assistant is not None)
+        text = render_start(assistant is not None, companion.load_style(store.path))
         await message.answer(text + "\n" + memory.privacy_status(store.path), parse_mode=ParseMode.HTML)
 
     @dispatcher.message(Command("add"))
@@ -286,7 +298,7 @@ def create_dispatcher(
         try:
             title, due_date = parse_add(command.args, today)
         except ValueError as exc:
-            await message.answer(str(exc))
+            await message.answer(str(exc).replace("Boss", nickname()))
             return
 
         store.add(title, due_date)
@@ -295,7 +307,7 @@ def create_dispatcher(
         if due_date == today:
             when = f"hôm nay ({when})"
         await message.answer(
-            f"Boss, em đã thêm <b>{name}</b> cho {when}.",
+            f"{escape(nickname())}, em đã thêm <b>{name}</b> cho {when}.",
             parse_mode=ParseMode.HTML,
         )
 
@@ -380,15 +392,94 @@ def create_dispatcher(
         _, status = store.reschedule(int(args[0]), day, now())
         await message.answer({
             "updated": "Đã cập nhật ngày và lịch nhắc đang chờ.",
-            "past": "Giờ hạn hoặc lời nhắc sẽ rơi vào quá khứ. Boss chọn ngày khác nhé?",
-            "busy": "Đang gửi lời nhắc. Boss thử lại sau nhé.",
+            "past": f"Giờ hạn hoặc lời nhắc sẽ rơi vào quá khứ. {nickname()} chọn ngày khác nhé?",
+            "busy": f"Đang gửi lời nhắc. {nickname()} thử lại sau nhé.",
         }.get(status, "Không tìm thấy việc đang mở."))
 
     @dispatcher.message(Command("list"))
     async def list_tasks(message: Message, command: CommandObject) -> None:
         show_ids = (command.args or "").strip().lower() == "ids"
-        text, keyboard = render_list(store.list_open(vietnam_day()), show_ids=show_ids)
+        text, keyboard = render_list(store.list_open(vietnam_day()), show_ids=show_ids, name=nickname())
         await message.answer(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
+
+    async def local_checkin(message, args=None):
+        nonlocal pending_style
+        try:
+            if args is None:
+                args = checkins.parse(message.text)
+            if args is None:
+                return False
+            reply = checkins.configure(store.path, args, now())
+        except ValueError as exc:
+            reply = str(exc)
+        pending_style = dialog.pending = dialog.focus_id = None
+        await message.answer(reply)
+        return True
+
+    @dispatcher.message(Command("checkin"))
+    async def checkin_command(message: Message, command: CommandObject):
+        await local_checkin(message, (command.args or "").strip())
+
+    @dispatcher.callback_query(F.data.regexp(r"checkin:(?:pause|off):[a-f0-9]{16}\Z"))
+    async def checkin_button(callback: CallbackQuery):
+        _, action, token = callback.data.split(":")
+        result = checkins.configure(store.path, action, now(), token)
+        await callback.answer(result)
+
+    async def switch_mode(message, mode):
+        nonlocal pending_style
+        pending_style = dialog.pending = dialog.focus_id = None
+        companion.set_mode(store.path, mode)
+        if mode == "work":
+            text = "Em đã quay lại chế độ làm việc."
+        else:
+            text = (f"Em nghe đây, {nickname()}. Em sẽ không xem hay sửa việc khi mình tâm sự. "
+                    "Khi cần, cứ nói “Quay lại làm việc” nhé.")
+        if memory.is_private(store.path):
+            text += " " + memory.privacy_status(store.path)
+        elif assistant is None:
+            text += " Gemini chưa được cấu hình nên em chưa thể trò chuyện AI. Lệnh cục bộ vẫn dùng được."
+        await message.answer(text)
+
+    @dispatcher.message(Command("chat", "work"))
+    async def mode_command(message: Message, command: CommandObject):
+        await switch_mode(message, command.command)
+
+    async def local_style(message: Message, args=None, *, request=None) -> bool:
+        nonlocal pending_style
+        stamp = int(now().timestamp())
+        pending, pending_style = pending_style, None
+        text = request or message.text
+        if pending and companion.phrase(text).casefold() in ("đồng ý", "xác nhận", "hủy", "thôi"):
+            style, created = pending
+            if not 0 <= stamp - created < 600:
+                await message.answer("Đề xuất đã hết hạn. Bạn nói lại cách muốn em xưng hô nhé.")
+            elif companion.phrase(text).casefold() in ("hủy", "thôi"):
+                await message.answer("Em giữ nguyên cách trò chuyện nhé.")
+            else:
+                companion.save_style(store.path, style)
+                await message.answer(f"Được rồi, {style.name}. Em đã lưu cách trò chuyện này.")
+            return True
+        current = companion.load_style(store.path)
+        if args == "" or companion.phrase(text).casefold() in ("đang gọi mình là gì?", "xem cách xưng hô"):
+            await message.answer(current.summary() + "\n" + companion.STYLE_HELP)
+            return True
+        try:
+            proposal = companion.parse_style(text if args is None else "/style " + args, current)
+        except ValueError as exc:
+            await message.answer(str(exc))
+            return True
+        if not proposal:
+            return False
+        dialog.pending = None
+        pending_style = (proposal, stamp)
+        await message.answer(f"{proposal.summary()}\nKhi trò chuyện AI, em sẽ gửi tên và phong cách này "
+                             "cho Gemini. Trả lời “đồng ý” hoặc “hủy” trong 10 phút nhé.")
+        return True
+
+    @dispatcher.message(Command("style"))
+    async def style_command(message: Message, command: CommandObject):
+        await local_style(message, (command.args or "").strip())
 
     async def local_memory(message: Message) -> bool:
         result = dialog.handle(message.text, message.from_user.id, int(now().timestamp()))
@@ -430,26 +521,38 @@ def create_dispatcher(
             await assistant.reset()
         else:
             store.delete_state(STATE_LAST_INTERACTION_ID)
+            store.delete_state("listening_id")
             store.delete_state(STATE_PENDING_DELETES)
-        await message.answer("Đã làm mới cuộc trò chuyện rồi, Boss. Em sẵn sàng nghe lệnh mới.")
+        await message.answer(f"Đã làm mới cuộc trò chuyện rồi, {nickname()}. Em sẵn sàng nghe lệnh mới.")
 
     @dispatcher.message(F.text.startswith("/"))
     async def unknown_command(message: Message) -> None:
         await message.answer(
-            "Boss ơi, em chưa hỗ trợ lệnh này. Boss có thể nhắn tiếng Việt tự nhiên cho em hoặc gõ /start để xem hướng dẫn nhé."
+            f"{nickname()} ơi, em chưa hỗ trợ lệnh này. {nickname()} có thể nhắn tiếng Việt tự nhiên cho em hoặc gõ /start để xem hướng dẫn nhé."
         )
 
     @dispatcher.message(F.text & ~F.text.startswith("/"))
     async def chat(message: Message) -> None:
-        if not message.text or await local_memory(message):
+        if not message.text:
+            return
+        parts = re.split(r"[.!]\s+", message.text, maxsplit=1)
+        if len(parts) == 2 and (mode := companion.parse_mode(parts[1])) and re.match(
+                r"(?:gọi |nói |trả lời )", companion.phrase(parts[0]), re.I):
+            await switch_mode(message, mode)
+            await local_style(message, request=parts[0])
+            return
+        if mode := companion.parse_mode(message.text):
+            await switch_mode(message, mode)
+            return
+        if await local_checkin(message) or await local_style(message) or await local_memory(message):
             return
         if memory.is_private(store.path):
             await message.answer(memory.privacy_status(store.path))
             return
         if assistant is None:
             await message.answer(
-                "Boss ơi, em chưa được cấu hình GEMINI_API_KEY trong tệp .env nên chưa thể trò chuyện AI tự nhiên. "
-                "Boss vẫn có thể dùng nhanh /add và /list ngay bây giờ nhé."
+                f"{nickname()} ơi, em chưa được cấu hình GEMINI_API_KEY trong tệp .env nên chưa thể trò chuyện AI tự nhiên. "
+                f"{nickname()} vẫn có thể dùng nhanh /add và /list ngay bây giờ nhé."
             )
             return
 
@@ -520,7 +623,7 @@ def create_dispatcher(
         action, value, *rev = data.split(":")
         index = int(value)
         if action == "done":
-            await callback.answer("Boss, nút này đã cũ. Em đã mở lại danh sách hiện tại.")
+            await callback.answer(f"{nickname()}, nút này đã cũ. Em đã mở lại danh sách hiện tại.")
             page = 0
         elif action == "done2":
             if 0 < index <= 2**63 - 1 and (not rev or int(rev[0]) < 2**63):
@@ -528,17 +631,19 @@ def create_dispatcher(
             else:
                 title, changed = None, False
             if changed and title is not None:
-                await callback.answer(f"Em đã đánh dấu {shorten(title, 150)} là hoàn thành, Boss.")
+                prefix = "Em đã đánh dấu "
+                suffix = f" là hoàn thành, {nickname()}."
+                await callback.answer(prefix + shorten(title, 200 - _utf16_len(prefix + suffix)) + suffix)
             elif title is not None:
-                await callback.answer("Boss, việc này đã xong rồi ạ.")
+                await callback.answer(f"{nickname()}, việc này đã xong rồi ạ.")
             else:
-                await callback.answer("Boss, em không tìm thấy việc này.")
+                await callback.answer(f"{nickname()}, em không tìm thấy việc này.")
             page = 0
         else:
             await callback.answer()
             page = index
 
-        text, keyboard = render_list(store.list_open(vietnam_day()), page, show_ids=action == "pageids")
+        text, keyboard = render_list(store.list_open(vietnam_day()), page, show_ids=action == "pageids", name=nickname())
         try:
             await message.edit_text(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
         except TelegramBadRequest as exc:

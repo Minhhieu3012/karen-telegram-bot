@@ -52,7 +52,7 @@ def privacy_status(path):
 
 
 def clear_session(db):
-    db.execute("DELETE FROM assistant_state WHERE key IN ('last_interaction_id','pending_deletes')")
+    db.execute("DELETE FROM assistant_state WHERE key IN ('last_interaction_id','pending_deletes','listening_id')")
 
 
 def context_for(path: Path, keys: set[str]) -> list[str]:
