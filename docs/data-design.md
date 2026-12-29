@@ -129,3 +129,18 @@ a UTC pause deadline and a button token that rotates on each schedule change.
 A transaction reserves the local date before sending a standalone greeting
 or appending it to a matching briefing. A failed attempt still consumes that
 day to avoid duplicates. The next scan will not replay a missed greeting.
+
+## Planning (v6–v9)
+
+- v6 stores task priority, category, duration and weekly availability in
+  Vietnam local time. Existing tasks start at priority 2.
+- v7 stores a versioned draft and adds goals and busy_slots. An approval
+  rechecks the ID, revision, current availability, time and half-open busy
+  intervals under BEGIN IMMEDIATE. Goal, tasks, busy slots and optional start
+  reminders commit together. The end time is the task deadline. Moving the
+  task also moves the reserved interval. Deletion releases it.
+- v8 marks habit series and extends the existing briefing queue for weekly
+  reports. Monday midnight in Vietnam starts the week. Completed task counts
+  use the completion timestamp. Habit ratios count due occurrences, including
+  skips in the denominator. Goal progress counts approved sessions.
+- v9 records when a series was stopped so cancelled future occurrences do not count as skipped habits.

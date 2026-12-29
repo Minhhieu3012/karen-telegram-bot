@@ -152,3 +152,15 @@ Khi cần, dùng lệnh và nút dự phòng.
 - Gửi /start một lần rồi nhắn “Mỗi tối lúc 9 giờ hỏi thăm mình nhé”. Có thể
   nhắn “Tạm dừng hỏi thăm 7 ngày”, “Tắt hỏi thăm” hoặc bấm nút trên tin.
   Giờ yên tĩnh chặn hỏi thăm. Lời nhắc có giờ riêng vẫn được gửi.
+
+## Mục tiêu và thói quen
+
+1. Gửi “Mình rảnh mỗi ngày từ 19h đến 21h”. Xem lại bằng “Xem giờ rảnh”.
+2. Gửi “Chia kế hoạch học FastAPI thành 14 buổi, mỗi buổi 60 phút, nhắc khi bắt đầu”.
+   Karen xếp theo thứ tự vào các khoảng trống, có thể có nhiều buổi trong một ngày.
+   Bản nháp cho biết số buổi thiếu chỗ. Nếu không có Gemini, Karen đánh số từng buổi.
+3. Nói “Bỏ buổi 2”, xem lịch mới rồi “Duyệt kế hoạch” hoặc “Hủy bản nháp”.
+   Vào /list để bấm Xong. Nói “Đặt ưu tiên cho việc Ôn bài thành 1” để sửa theo tên.
+4. Nói “Tạo thói quen đọc sách lúc 20:00 mỗi thứ Hai, Tư và Sáu”.
+   “Tuần này mình làm được gì?” hiển thị tiến độ. “Đề xuất lịch học bù” chỉ tạo bản nháp.
+   “Bật báo cáo tuần lúc 21:00” bật báo cáo Chủ nhật. Lịch này mặc định tắt.

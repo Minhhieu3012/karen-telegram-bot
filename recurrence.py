@@ -49,14 +49,14 @@ def _create(db, sid, title, fire):
     db.execute("INSERT INTO reminders(task_id,fire_utc) VALUES(?,?)", (task_id, int(fire.timestamp())))
 
 
-def start_series(path: Path, title: str, clock: str, days: str, now: datetime) -> int:
+def start_series(path: Path, title: str, clock: str, days: str, now: datetime, *, habit=False) -> int:
     if not isinstance(title, str) or not title.strip():
         raise ValueError("Thiếu tên việc.")
     anchor = datetime.combine(now.astimezone(VIETNAM).date(), parse_clock(clock), VIETNAM)
     fire = next_occurrence(anchor, weekdays_for(days), now)
     with closing(connect(path)) as db, db:
-        sid = db.execute("INSERT INTO series(title,days,next_fire) VALUES(?,?,?)",
-                         (title.strip(), days, int(fire.timestamp()))).lastrowid
+        sid = db.execute("INSERT INTO series(title,days,next_fire,habit) VALUES(?,?,?,?)",
+                         (title.strip(), days, int(fire.timestamp()), habit)).lastrowid
         _create(db, sid, title.strip(), fire)
         return sid
 
@@ -76,9 +76,11 @@ def advance(path: Path, now: datetime) -> None:
             db.execute("UPDATE series SET next_fire=? WHERE id=?", (int(current.timestamp()), sid))
 
 
-def stop_series(path: Path, sid: int) -> bool:
+def stop_series(path: Path, sid: int, now: datetime | None = None) -> bool:
+    stamp = int((now or datetime.now(VIETNAM)).timestamp())
     with closing(connect(path)) as db, db:
-        if not db.execute("UPDATE series SET active=0 WHERE id=? AND active", (positive(sid),)).rowcount:
+        if not db.execute("UPDATE series SET active=0,stopped_at_utc=? WHERE id=? AND active",
+                          (stamp, positive(sid))).rowcount:
             return False
         db.execute("""UPDATE tasks SET skipped=1,revision=revision+1 WHERE series_id=? AND is_done=0
                       AND id IN (SELECT task_id FROM reminders WHERE status='pending')""", (sid,))

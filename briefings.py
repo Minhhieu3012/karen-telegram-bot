@@ -6,12 +6,14 @@ from pathlib import Path
 from migrations import connect
 from companion import read_style
 import checkins
+import progress
 from checkins import is_quiet
 from recurrence import parse_clock
 from reminders import local_time
 from tasks import TaskStore, VIETNAM
 
 KINDS = {"morning": "Sáng", "evening": "Tối"}
+LABELS = {**KINDS, "weekly": "Tuần"}
 
 
 @dataclass
@@ -53,7 +55,7 @@ def configure(path: Path, args: str, now: datetime | None = None) -> str:
     with closing(connect(path)) as db:
         for kind, day in db.execute("SELECT kind,local_date FROM briefings WHERE status='uncertain' "
                                     "ORDER BY local_date DESC LIMIT 3"):
-            lines.append(f"Chưa rõ đã gửi · {KINDS[kind]} {day}")
+            lines.append(f"Chưa rõ đã gửi · {LABELS[kind]} {day}")
     return "\n".join(lines) + "\nDùng /start để nhận tin. Thay giờ bằng off để tắt."
 
 
@@ -92,10 +94,16 @@ def _render(db, kind: str, day: date, only_open: bool, stamp: int = 0) -> Bullet
         lines = [f"{greeting}, {name}! Có {late} việc quá hạn."]
         for title, due, deadline in db.execute("""
                 SELECT title,due_date,due_at_utc FROM tasks WHERE is_done=0 AND skipped=0
-                ORDER BY CASE WHEN due_date<? OR (due_date=? AND due_at_utc<?) THEN 1 ELSE 0 END,
-                         due_date,due_at_utc IS NULL,due_at_utc,id LIMIT 3""", (key, key, stamp)):
+                ORDER BY CASE WHEN due_date<? OR (due_date=? AND due_at_utc<?) THEN 0 ELSE 1 END,
+                         due_date,priority,id LIMIT 3""", (key, key, stamp)):
             when = local_time(deadline) if deadline is not None else due
             lines.append(f"• {title[:150]} · {when}")
+        if late >= 3:
+            upcoming = db.execute("""SELECT title,due_date FROM tasks WHERE is_done=0 AND skipped=0
+                AND (due_date>? OR (due_date=? AND (due_at_utc IS NULL OR due_at_utc>=?)))
+                ORDER BY due_date,priority,id LIMIT 1""", (key, key, stamp)).fetchone()
+            if upcoming:
+                lines.append(f"Sắp tới · {upcoming[0][:150]} · {upcoming[1]}")
         if len(lines) == 1:
             lines.append("Hôm nay chưa có việc đang mở.")
         return Bulletin(kind, day, "\n".join(lines), [])
@@ -103,7 +111,7 @@ def _render(db, kind: str, day: date, only_open: bool, stamp: int = 0) -> Bullet
     count = db.execute("SELECT count(*) FROM tasks WHERE completed_at_utc>=? AND completed_at_utc<?",
                        (start, start + 86400)).fetchone()[0]
     items = db.execute("""SELECT id,revision,title FROM tasks
-        WHERE is_done=0 AND skipped=0 AND due_date<=? ORDER BY due_date,id""", (key,)).fetchall()
+        WHERE is_done=0 AND skipped=0 AND due_date<=? ORDER BY due_date,priority,id""", (key,)).fetchall()
     if only_open and not items:
         return None
     lines = [f"Hôm nay {name} đã hoàn thành {count} việc. Còn {len(items)} việc đến hạn hoặc quá hạn."]
@@ -126,11 +134,13 @@ def claim(path: Path, owner_id: int, now: datetime) -> Bulletin | None:
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         settings = dict(db.execute("""SELECT key,value FROM assistant_state
-            WHERE key IN ('reminder_owner','reminder_retry_after','quiet','checkin','checkin_day','brief_morning','brief_evening')"""))
+            WHERE key IN ('reminder_owner','reminder_retry_after','quiet','checkin','checkin_day','brief_morning','brief_evening','brief_weekly')"""))
         if (settings.get("reminder_owner") != str(owner_id)
                 or stamp < int(settings.get("reminder_retry_after", 0))):
             return None
-        for kind in KINDS:
+        for kind in LABELS:
+            if kind == "weekly" and day.weekday() != 6:
+                continue
             setting = settings.get("brief_" + kind)
             if not setting:
                 continue
@@ -147,7 +157,13 @@ def claim(path: Path, owner_id: int, now: datetime) -> Bulletin | None:
                 continue
             quiet = settings.get("quiet")
             if not is_quiet(quiet, clock) and not is_quiet(quiet, local.strftime("%H:%M")):
-                result = _render(db, kind, day, setting.endswith(" open"), stamp)
+                if kind == "weekly":
+                    text = progress.report(db, day - timedelta(days=6), stamp)
+                    if len(text) > 1700:
+                        text = text[:1700].rsplit("\n", 1)[0] + "\nXem đầy đủ qua /week."
+                    result = Bulletin(kind, day, text, [])
+                else:
+                    result = _render(db, kind, day, setting.endswith(" open"), stamp)
                 if result:
                     if clock == local.strftime("%H:%M") and (extra := checkins.reserve(db, settings, local)):
                         result.checkin_token, greeting = extra

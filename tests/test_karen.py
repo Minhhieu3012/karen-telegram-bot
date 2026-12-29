@@ -83,6 +83,73 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(self.database)) as db:
             return db.execute("SELECT id, title, due_date, is_done FROM tasks ORDER BY id").fetchall()
 
+    async def test_planning_access_and_offline(self):
+        from planning import current
+        for user, chat, kind in [(77, OWNER_ID, "private"), (OWNER_ID, -42, "group")]:
+            for msg in ("/availability daily 16:00-18:00", "/plan X | A=60", "/week", "/habit daily 18:00 A", "/edit 1 priority 1"):
+                self.assertEqual(await self.command(msg, user, chat, kind), [])
+        self.assertFalse(self.stored_tasks())
+        self.assertIn("Chưa đặt", (await self.command("/availability"))[0].text)
+        await self.command("/availability daily 16:00-18:00")
+        preview, = await self.command("/plan Web | HTML=30; CSS=60 | remind")
+        button = preview.reply_markup.inline_keyboard[0][0].callback_data
+        self.assertTrue(current(self.database).remind)
+        for user, chat, kind in [(77, OWNER_ID, "private"), (OWNER_ID, -42, "group")]:
+            self.assertEqual(await self.click(button, user, chat, kind), [])
+            self.assertEqual(await self.command("Duyệt kế hoạch", user, chat, kind), [])
+        self.assertFalse(self.stored_tasks())
+        await self.click(button)
+        await self.click(button)
+        self.assertEqual(len(self.stored_tasks()), 2)
+        await self.click("done2:1")
+        self.assertIn("Web · 1/2", (await self.command("Tuần này mình làm được gì?"))[0].text)
+        await self.command("Tạo thói quen đọc sách lúc 20:00 mỗi thứ Hai, Tư và Sáu")
+        self.assertEqual(len(self.stored_tasks()), 3)
+        self.assertIn("Chủ nhật", (await self.command("Bật báo cáo tuần lúc 21:00"))[0].text)
+        self.assertIn("tắt", (await self.command("/week off"))[0].text)
+
+    async def test_planning_unseen_revision(self):
+        import planning
+        await self.command("/availability daily 16:00-18:00")
+        await self.command("/plan A | First=30")
+        planning.preview(self.database, "Unseen", [60], self.now)
+        reply, = await self.command("Duyệt kế hoạch")
+        self.assertFalse(self.stored_tasks())
+        self.assertIn("xem", reply.text.lower())
+        await self.command("Xem bản nháp")
+        await self.command("Duyệt kế hoạch")
+        self.assertEqual(len(self.stored_tasks()), 1)
+
+    async def test_planning_unrecognized_does_not_execute(self):
+        ai = AsyncMock()
+        ai.reply.return_value = "Unexpected"
+        self.connect_dispatcher(assistant=ai)
+        await self.command("Karen ơi, giúp anh lập kế hoạch học tiếng Anh")
+        ai.reply.assert_not_awaited()
+        reply, = await self.command("/edit 1 path Bad")
+        self.assertIn("priority", reply.text)
+
+    async def test_planning_draft_after_failed_replacement(self):
+        await self.command("/availability daily 16:00-18:00")
+        await self.command("/plan Web | A=30")
+        await self.command("/plan Other | B=300")
+        await self.command("Duyệt kế hoạch")
+        self.assertFalse(self.stored_tasks())
+
+    async def test_planning_preview(self):
+        await self.command("Mình rảnh thứ Hai, Tư và Sáu từ 19h đến 20h")
+        preview, = await self.command("Chia kế hoạch học FastAPI thành 14 buổi, mỗi buổi 60 phút.")
+        self.assertIn("thiếu 8", preview.text.lower())
+        self.assertFalse(self.stored_tasks())
+        old = preview.reply_markup.inline_keyboard[0][0].callback_data
+        await self.command("Bỏ buổi 2")
+        await self.click(old)
+        self.assertFalse(self.stored_tasks())
+        await self.command("Duyệt kế hoạch")
+        self.assertEqual(len(self.stored_tasks()), 5)
+        await self.command("Duyệt kế hoạch")
+        self.assertEqual(len(self.stored_tasks()), 5)
+
     async def test_companion_offline_and_guard(self):
         from delivery import dispatch_due
         import checkins

@@ -21,6 +21,7 @@ from dotenv import load_dotenv
 from delivery import delivery_loop, recover
 import memory
 import companion
+import planning_chat
 import checkins
 import briefings
 import recurrence
@@ -198,6 +199,8 @@ def render_start(ai_enabled: bool, style: companion.Style = companion.Style()) -
         "• Nhắn “Nhớ giúp mình mục tiêu TOEIC 800” hoặc “Em nhớ gì về anh?”",
         "• Thử “Mỗi tối lúc 9 giờ hỏi thăm mình” · /checkin để xem lịch",
         "• Nhắn “Mình muốn tâm sự” để trò chuyện hoặc “Quay lại làm việc” · /chat và /work",
+        "• Thử “Mình rảnh mỗi ngày từ 19h đến 21h” rồi “Chia kế hoạch học FastAPI thành 14 buổi, mỗi buổi 60 phút”.",
+        "• /availability · /edit · /plan · /habit · /week — Giờ rảnh, sửa việc, kế hoạch, thói quen và báo cáo tuần",
         "• Thử “Gọi mình là Hiếu, nói ngắn gọn” hoặc /style để xem thiết lập.",
         "• /remember, /memories, /forget · /private on hoặc off",
         "• <code>/reset</code> — Bắt đầu cuộc trò chuyện mới với em",
@@ -225,6 +228,8 @@ def render_list(groups: dict[str, list[Task]], page: int = 0, *, show_ids: bool 
             title = " ".join(task.title.split())
             prefix = f"#{task.id} " if show_ids else ""
             lines.append(f"• {prefix}{escape(shorten(title, 180), quote=False)} · {format_date(task.due_date)}")
+            if task.details():
+                lines[-1] += escape(task.details())
             if task.due_at_utc is not None:
                 lines[-1] += " " + reminders.local_time(task.due_at_utc)[-5:]
             buttons.append([InlineKeyboardButton(
@@ -376,7 +381,7 @@ def create_dispatcher(
     @dispatcher.message(Command("stoprepeat"))
     async def stop_repeat(message: Message, command: CommandObject) -> None:
         try:
-            stopped = recurrence.stop_series(store.path, int(command.args or ""))
+            stopped = recurrence.stop_series(store.path, int(command.args or ""), now())
         except ValueError:
             await message.answer("Dùng /stoprepeat ID với mã chuỗi từ /repeat.")
             return
@@ -393,6 +398,7 @@ def create_dispatcher(
         await message.answer({
             "updated": "Đã cập nhật ngày và lịch nhắc đang chờ.",
             "past": f"Giờ hạn hoặc lời nhắc sẽ rơi vào quá khứ. {nickname()} chọn ngày khác nhé?",
+            "conflict": "Khung giờ đã bận hoặc ngoài giờ rảnh. Hãy chọn ngày khác.",
             "busy": f"Đang gửi lời nhắc. {nickname()} thử lại sau nhé.",
         }.get(status, "Không tìm thấy việc đang mở."))
 
@@ -525,6 +531,41 @@ def create_dispatcher(
             store.delete_state(STATE_PENDING_DELETES)
         await message.answer(f"Đã làm mới cuộc trò chuyện rồi, {nickname()}. Em sẵn sàng nghe lệnh mới.")
 
+    shown_plan = None
+
+    async def local_planning(message, request=None):
+        nonlocal pending_style, shown_plan
+        try:
+            if request is None:
+                request = planning_chat.intent(message.text)
+            if not request:
+                return False
+            text, draft = await planning_chat.handle(store.path, *request, now(), assistant, shown_plan)
+        except ValueError as exc:
+            shown_plan = None
+            text, draft = str(exc), None
+        pending_style = dialog.pending = dialog.focus_id = None
+        chunks = split_telegram_message(text)
+        for chunk in chunks[:-1]:
+            await message.answer(chunk)
+        await message.answer(chunks[-1], reply_markup=planning_chat.buttons_for(draft) if draft else None)
+        if draft:
+            shown_plan = (draft.id, draft.version)
+        return True
+
+    @dispatcher.callback_query(F.data.regexp(r"plan:\d{1,18}:\d{1,9}:(?:approve|cancel)\Z"))
+    async def plan_button(callback: CallbackQuery):
+        _, did, version, op = callback.data.split(":")
+        try:
+            reply, _ = planning_chat.action(store.path, int(did), int(version), op, now())
+        except ValueError as exc:
+            reply = str(exc)
+        await callback.answer(reply, show_alert=True)
+
+    @dispatcher.message(Command("edit", "availability", "plan", "habit", "week"))
+    async def planning_command(message: Message, command: CommandObject):
+        await local_planning(message, (command.command, (command.args or "").strip()))
+
     @dispatcher.message(F.text.startswith("/"))
     async def unknown_command(message: Message) -> None:
         await message.answer(
@@ -543,6 +584,8 @@ def create_dispatcher(
             return
         if mode := companion.parse_mode(message.text):
             await switch_mode(message, mode)
+            return
+        if companion.mode_for(store.path) == "work" and await local_planning(message):
             return
         if await local_checkin(message) or await local_style(message) or await local_memory(message):
             return
@@ -597,6 +640,8 @@ def create_dispatcher(
         _, status = store.reschedule(int(tid), today + timedelta(days=1), current, int(rev))
         if status == "updated":
             await callback.answer("Đã dời sang ngày mai.")
+        elif status == "conflict":
+            await callback.answer("Khung giờ đã bận hoặc ngoài giờ rảnh. Hãy chọn ngày khác.")
         elif status == "past":
             await callback.answer("Giờ nhắc đã qua. Chọn ngày khác bằng /move nhé.")
         else:

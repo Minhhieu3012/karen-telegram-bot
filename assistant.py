@@ -221,7 +221,7 @@ def _format_open_tasks_snapshot(groups: dict[str, list[Task]]) -> str:
                 break
             title = " ".join(task.title.split())
             due = reminders.local_time(task.due_at_utc) if task.due_at_utc is not None else task.due_date.isoformat()
-            section_lines.append(f"  * #{task.id} {title} (hạn {due})")
+            section_lines.append(f"  * #{task.id} {title}{task.details()} (hạn {due})")
             shown += 1
         if section_lines:
             lines.append(f"- {section}:")
@@ -307,6 +307,9 @@ def _serialize_task(task: Task) -> dict[str, Any]:
         "id": task.id,
         "title": task.title,
         "due_date": task.due_date.isoformat(),
+        **({"priority": task.priority} if task.priority != 2 else {}),
+        **({"category": task.category} if task.category else {}),
+        **({"duration_min": task.duration_min} if task.duration_min else {}),
         **({"due_at": reminders.local_time(task.due_at_utc)} if task.due_at_utc is not None else {}),
     }
 
@@ -436,7 +439,7 @@ class KarenAssistant:
             if call.name == "list_series":
                 return {"ok": True, "series": recurrence.series_list(self.store.path)}
             if call.name == "stop_repeat":
-                return {"ok": recurrence.stop_series(self.store.path, args.get("series_id"))}
+                return {"ok": recurrence.stop_series(self.store.path, args.get("series_id"), self.now())}
             if call.name == "set_reminder":
                 if args.keys() - {"task_id", "title", "due_at", "fire_at", "minutes", "before"}:
                     return {"ok": False, "error": "Tham số nhắc không hợp lệ."}
@@ -498,6 +501,8 @@ class KarenAssistant:
             if new_due_date is None:
                 return {"ok": False, "error": "new_due_date phải có định dạng YYYY-MM-DD hợp lệ."}
             task, status = self.store.reschedule(task_id, new_due_date, self.now())
+            if status == "conflict":
+                return {"ok": False, "status": status, "error": "Khung giờ đã bận hoặc ngoài giờ rảnh. Chọn ngày khác."}
             if status in ("past", "busy"):
                 return {"ok": False, "status": status, "error": "Giờ mới đã qua hoặc đang gửi. Hỏi lại ngày."}
             if status == "updated" and task is not None:
@@ -549,6 +554,25 @@ class KarenAssistant:
             }
 
         return {"ok": False, "error": f"Không hỗ trợ công cụ '{call.name}'."}
+
+    async def suggest_sessions(self, goal, minutes):
+        """Isolated content request. Never expose tools, tasks, memories or the previous session."""
+        async with self._lock:
+            if memory.is_private(self.store.path) or companion.mode_for(self.store.path) != "work":
+                raise ValueError("Gợi ý AI cần chế độ làm việc và tắt riêng tư.")
+            try:
+                result = await asyncio.wait_for(self.client.create(
+                    model=self.model, input=json.dumps({"goal": goal, "minutes": minutes}, ensure_ascii=False),
+                    system_instruction="Trả về duy nhất mảng JSON các tên buổi học bằng tiếng Việt theo thứ tự, "
+                    "mỗi phần tử minutes ứng với một tên tối đa 80 ký tự. Không đặt lịch, không thêm ngày giờ.",
+                    tools=[], previous_interaction_id=None), timeout=self.timeout_seconds)
+                names = json.loads(result.output_text or "null")
+                if (not result.function_calls and isinstance(names, list) and len(names) == len(minutes)
+                        and all(isinstance(t, str) and 1 <= len(t.strip()) <= 80 for t in names)):
+                    return [" ".join(t.split()) for t in names]
+            except (InteractionError, TimeoutError, ValueError, TypeError):
+                pass
+            raise ValueError("Chưa lấy được nội dung từ Gemini. Có thể lập lịch thủ công.")
 
     async def reply(self, user_text: str) -> str:
         async with self._lock:
