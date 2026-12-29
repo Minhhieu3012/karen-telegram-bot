@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 
 
-VERSION = 5
+VERSION = 6
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -27,7 +27,7 @@ def backup_before_upgrade(db: sqlite3.Connection, path: Path) -> None:
             raise RuntimeError("Backup verification failed")
 
 
-def migrate(db: sqlite3.Connection) -> None:
+def migrate(db: sqlite3.Connection, *, target: int = VERSION) -> None:
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version < 1:
         _v1(db)
@@ -62,7 +62,7 @@ def migrate(db: sqlite3.Connection) -> None:
             ) STRICT
         """)
         db.execute("PRAGMA user_version = 4")
-    if version < 5:
+    if version < 5 <= target:
         db.execute("""
             CREATE TABLE facts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -74,6 +74,18 @@ def migrate(db: sqlite3.Connection) -> None:
             ) STRICT
         """)
         db.execute("PRAGMA user_version = 5")
+    if version < 6 <= target:
+        db.execute("ALTER TABLE tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 2 CHECK(priority BETWEEN 1 AND 3)")
+        db.execute("ALTER TABLE tasks ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+        db.execute("ALTER TABLE tasks ADD COLUMN duration_min INTEGER CHECK(duration_min BETWEEN 1 AND 1440)")
+        db.execute("""
+            CREATE TABLE availability (
+                weekday INTEGER NOT NULL CHECK(weekday BETWEEN 0 AND 6),
+                start TEXT NOT NULL, end TEXT NOT NULL CHECK(end>start),
+                PRIMARY KEY(weekday,start)
+            ) STRICT
+        """)
+        db.execute("PRAGMA user_version = 6")
 
 
 def _v1(db: sqlite3.Connection) -> None:

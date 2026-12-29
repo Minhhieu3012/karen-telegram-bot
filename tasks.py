@@ -68,10 +68,23 @@ class Task:
     due_date: date
     due_at_utc: int | None = None
     revision: int = 0
+    priority: int = 2
+    category: str = ""
+    duration_min: int | None = None
+
+    def details(self):
+        parts = []
+        if self.priority != 2:
+            parts.append(f"Ưu tiên {self.priority}")
+        if self.category:
+            parts.append(self.category)
+        if self.duration_min:
+            parts.append(f"{self.duration_min} phút")
+        return "".join(" · " + text for text in parts)
 
 
-def _to_task(row: tuple[int, str, str, int | None, int]) -> Task:
-    return Task(row[0], row[1], date.fromisoformat(row[2]), row[3], row[4])
+def _to_task(row: tuple) -> Task:
+    return Task(row[0], row[1], date.fromisoformat(row[2]), *row[3:])
 
 
 class TaskStore:
@@ -103,7 +116,7 @@ class TaskStore:
     def add(self, title: str, due_date: date) -> Task:
         with closing(connect(self.path)) as db, db:
             row = db.execute(
-                "INSERT INTO tasks (title, due_date) VALUES (?, ?) RETURNING id, title, due_date, due_at_utc, revision",
+                "INSERT INTO tasks (title, due_date) VALUES (?, ?) RETURNING id, title, due_date, due_at_utc, revision, priority, category, duration_min",
                 (title, due_date.isoformat()),
             ).fetchone()
         if row is None:
@@ -113,7 +126,7 @@ class TaskStore:
     def get(self, task_id: int) -> Task | None:
         with closing(connect(self.path)) as db:
             row = db.execute(
-                "SELECT id, title, due_date, due_at_utc, revision FROM tasks WHERE id = ?",
+                "SELECT id, title, due_date, due_at_utc, revision, priority, category, duration_min FROM tasks WHERE id = ?",
                 (task_id,),
             ).fetchone()
         return _to_task(row) if row is not None else None
@@ -123,7 +136,7 @@ class TaskStore:
         with closing(connect(self.path)) as db:
             rows = db.execute(
                 """
-                SELECT id, title, due_date, due_at_utc, revision,
+                SELECT id, title, due_date, due_at_utc, revision, priority, category, duration_min,
                        CASE
                            WHEN due_date < :today THEN 'Còn dang dở'
                            WHEN due_date = :today THEN 'Hôm nay'
@@ -131,12 +144,12 @@ class TaskStore:
                        END AS section
                 FROM tasks
                 WHERE is_done = 0 AND skipped=0
-                ORDER BY due_date, id
+                ORDER BY due_date, priority, id
                 """,
                 {"today": today.isoformat()},
             )
-            for task_id, title, due_date, deadline, revision, section in rows:
-                groups[section].append(Task(task_id, title, date.fromisoformat(due_date), deadline, revision))
+            for row in rows:
+                groups[row[-1]].append(_to_task(row[:-1]))
         return groups
 
     def complete(self, task_id: int, now: datetime | None = None, revision: int | None = None):
@@ -148,12 +161,12 @@ class TaskStore:
         stamp = int((now or datetime.now(timezone.utc)).timestamp())
         with closing(connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT id,title,due_date,due_at_utc,revision,is_done OR skipped FROM tasks WHERE id=?",
+            row = db.execute("SELECT id,title,due_date,due_at_utc,revision,priority,category,duration_min,is_done OR skipped FROM tasks WHERE id=?",
                              (task_id,)).fetchone()
             if not row:
                 return None, "not_found"
-            task = _to_task(row[:5])
-            if row[5]:
+            task = _to_task(row[:-1])
+            if row[-1]:
                 return task, "already_done"
             if revision is not None and revision != task.revision:
                 return task, "stale"
@@ -174,7 +187,7 @@ class TaskStore:
             db.execute("UPDATE reminders SET revision=revision+1 WHERE task_id=?", (task_id,))
             updated = db.execute(
                 """UPDATE tasks SET due_date=?,due_at_utc=due_at_utc+?,revision=revision+1
-                   WHERE id=? RETURNING id,title,due_date,due_at_utc,revision""",
+                   WHERE id=? RETURNING id,title,due_date,due_at_utc,revision,priority,category,duration_min""",
                 (new_due_date.isoformat(), shift, task_id),
             ).fetchone()
             return _to_task(updated), "updated"
@@ -182,7 +195,7 @@ class TaskStore:
     def delete(self, task_id: int) -> Task | None:
         with closing(connect(self.path)) as db, db:
             deleted = db.execute(
-                "DELETE FROM tasks WHERE id = ? RETURNING id, title, due_date, due_at_utc, revision",
+                "DELETE FROM tasks WHERE id = ? RETURNING id, title, due_date, due_at_utc, revision, priority, category, duration_min",
                 (task_id,),
             ).fetchone()
         return _to_task(deleted) if deleted is not None else None

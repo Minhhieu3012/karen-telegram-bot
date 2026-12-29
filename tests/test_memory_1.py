@@ -79,9 +79,13 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(len(memory.facts(self.path)), 1)
 
     def test_upgrade(self):
+        from migrations import migrate
+        from tasks import SCHEMA, STATE_SCHEMA
+        self.path = self.path.parent / "v4.db"
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("DROP TABLE facts")
-            db.execute("PRAGMA user_version=4")
+            db.execute(SCHEMA)
+            db.execute(STATE_SCHEMA)
+            migrate(db, target=4)
         TaskStore(self.path)
         backup, = self.path.parent.glob("*.backup.sqlite3")
         with closing(sqlite3.connect(backup)) as db:

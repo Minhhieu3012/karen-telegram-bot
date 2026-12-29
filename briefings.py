@@ -92,10 +92,16 @@ def _render(db, kind: str, day: date, only_open: bool, stamp: int = 0) -> Bullet
         lines = [f"{greeting}, {name}! Có {late} việc quá hạn."]
         for title, due, deadline in db.execute("""
                 SELECT title,due_date,due_at_utc FROM tasks WHERE is_done=0 AND skipped=0
-                ORDER BY CASE WHEN due_date<? OR (due_date=? AND due_at_utc<?) THEN 1 ELSE 0 END,
-                         due_date,due_at_utc IS NULL,due_at_utc,id LIMIT 3""", (key, key, stamp)):
+                ORDER BY CASE WHEN due_date<? OR (due_date=? AND due_at_utc<?) THEN 0 ELSE 1 END,
+                         due_date,priority,id LIMIT 3""", (key, key, stamp)):
             when = local_time(deadline) if deadline is not None else due
             lines.append(f"• {title[:150]} · {when}")
+        if late >= 3:
+            upcoming = db.execute("""SELECT title,due_date FROM tasks WHERE is_done=0 AND skipped=0
+                AND (due_date>? OR (due_date=? AND (due_at_utc IS NULL OR due_at_utc>=?)))
+                ORDER BY due_date,priority,id LIMIT 1""", (key, key, stamp)).fetchone()
+            if upcoming:
+                lines.append(f"Sắp tới · {upcoming[0][:150]} · {upcoming[1]}")
         if len(lines) == 1:
             lines.append("Hôm nay chưa có việc đang mở.")
         return Bulletin(kind, day, "\n".join(lines), [])
@@ -103,7 +109,7 @@ def _render(db, kind: str, day: date, only_open: bool, stamp: int = 0) -> Bullet
     count = db.execute("SELECT count(*) FROM tasks WHERE completed_at_utc>=? AND completed_at_utc<?",
                        (start, start + 86400)).fetchone()[0]
     items = db.execute("""SELECT id,revision,title FROM tasks
-        WHERE is_done=0 AND skipped=0 AND due_date<=? ORDER BY due_date,id""", (key,)).fetchall()
+        WHERE is_done=0 AND skipped=0 AND due_date<=? ORDER BY due_date,priority,id""", (key,)).fetchall()
     if only_open and not items:
         return None
     lines = [f"Hôm nay {name} đã hoàn thành {count} việc. Còn {len(items)} việc đến hạn hoặc quá hạn."]

@@ -221,7 +221,7 @@ def _format_open_tasks_snapshot(groups: dict[str, list[Task]]) -> str:
                 break
             title = " ".join(task.title.split())
             due = reminders.local_time(task.due_at_utc) if task.due_at_utc is not None else task.due_date.isoformat()
-            section_lines.append(f"  * #{task.id} {title} (hạn {due})")
+            section_lines.append(f"  * #{task.id} {title}{task.details()} (hạn {due})")
             shown += 1
         if section_lines:
             lines.append(f"- {section}:")

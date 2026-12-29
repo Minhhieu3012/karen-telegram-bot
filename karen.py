@@ -21,6 +21,7 @@ from dotenv import load_dotenv
 from delivery import delivery_loop, recover
 import memory
 import companion
+import planning_chat
 import checkins
 import briefings
 import recurrence
@@ -225,6 +226,8 @@ def render_list(groups: dict[str, list[Task]], page: int = 0, *, show_ids: bool 
             title = " ".join(task.title.split())
             prefix = f"#{task.id} " if show_ids else ""
             lines.append(f"• {prefix}{escape(shorten(title, 180), quote=False)} · {format_date(task.due_date)}")
+            if task.details():
+                lines[-1] += escape(task.details())
             if task.due_at_utc is not None:
                 lines[-1] += " " + reminders.local_time(task.due_at_utc)[-5:]
             buttons.append([InlineKeyboardButton(
@@ -525,6 +528,27 @@ def create_dispatcher(
             store.delete_state(STATE_PENDING_DELETES)
         await message.answer(f"Đã làm mới cuộc trò chuyện rồi, {nickname()}. Em sẵn sàng nghe lệnh mới.")
 
+    async def local_planning(message, request=None):
+        nonlocal pending_style
+        try:
+            if request is None:
+                request = planning_chat.intent(message.text)
+            if not request:
+                return False
+            text, keyboard = await planning_chat.handle(store.path, *request, now(), assistant)
+        except ValueError as exc:
+            text, keyboard = str(exc), None
+        pending_style = dialog.pending = dialog.focus_id = None
+        chunks = split_telegram_message(text)
+        for chunk in chunks[:-1]:
+            await message.answer(chunk)
+        await message.answer(chunks[-1], reply_markup=keyboard)
+        return True
+
+    @dispatcher.message(Command("edit", "availability"))
+    async def planning_command(message: Message, command: CommandObject):
+        await local_planning(message, (command.command, (command.args or "").strip()))
+
     @dispatcher.message(F.text.startswith("/"))
     async def unknown_command(message: Message) -> None:
         await message.answer(
@@ -543,6 +567,8 @@ def create_dispatcher(
             return
         if mode := companion.parse_mode(message.text):
             await switch_mode(message, mode)
+            return
+        if companion.mode_for(store.path) == "work" and await local_planning(message):
             return
         if await local_checkin(message) or await local_style(message) or await local_memory(message):
             return
