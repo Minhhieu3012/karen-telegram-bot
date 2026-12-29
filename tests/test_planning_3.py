@@ -33,6 +33,12 @@ class WeeklyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("2 việc", progress.weekly_report(self.path, monday))
         self.assertIn("1 việc", progress.weekly_report(self.path, monday + timedelta(days=7)))
 
+    def test_stop_before_habit(self):
+        from recurrence import stop_series
+        sid = start_series(self.path, "Đọc", "07:00", "2,4,6", self.now, habit=True)
+        stop_series(self.path, sid, self.now)
+        self.assertNotIn("Đọc", progress.weekly_report(self.path, self.now.date()))
+
     def test_streak_and_skip(self):
         from migrations import connect
         from contextlib import closing

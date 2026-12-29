@@ -27,7 +27,8 @@ the previous one. No task is created before approval.
   `/availability daily off` clears all windows.
 - `/plan Web | HTML=30; CSS=60 | remind` uses manual titles and minutes.
   Omit the final field for no reminder. Use `/plan` to reopen the draft,
-  `/plan drop 2`, `/plan approve` or `/plan cancel`.
+  `/plan drop 2`, `/plan approve` or `/plan cancel`. Reopen after restarting
+  before approving by text. Buttons always reference a specific version.
 - `/edit 1 priority 1` uses priority 1 (highest) to 3. Other fields are
   title, category and duration in minutes. Get IDs with `/list ids`.
 - `/habit 2,4,6 20:00 Đọc sách` creates a recurring habit. `/week` shows

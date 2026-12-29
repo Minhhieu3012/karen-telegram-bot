@@ -381,7 +381,7 @@ def create_dispatcher(
     @dispatcher.message(Command("stoprepeat"))
     async def stop_repeat(message: Message, command: CommandObject) -> None:
         try:
-            stopped = recurrence.stop_series(store.path, int(command.args or ""))
+            stopped = recurrence.stop_series(store.path, int(command.args or ""), now())
         except ValueError:
             await message.answer("Dùng /stoprepeat ID với mã chuỗi từ /repeat.")
             return
@@ -398,6 +398,7 @@ def create_dispatcher(
         await message.answer({
             "updated": "Đã cập nhật ngày và lịch nhắc đang chờ.",
             "past": f"Giờ hạn hoặc lời nhắc sẽ rơi vào quá khứ. {nickname()} chọn ngày khác nhé?",
+            "conflict": "Khung giờ đã bận hoặc ngoài giờ rảnh. Hãy chọn ngày khác.",
             "busy": f"Đang gửi lời nhắc. {nickname()} thử lại sau nhé.",
         }.get(status, "Không tìm thấy việc đang mở."))
 
@@ -530,21 +531,26 @@ def create_dispatcher(
             store.delete_state(STATE_PENDING_DELETES)
         await message.answer(f"Đã làm mới cuộc trò chuyện rồi, {nickname()}. Em sẵn sàng nghe lệnh mới.")
 
+    shown_plan = None
+
     async def local_planning(message, request=None):
-        nonlocal pending_style
+        nonlocal pending_style, shown_plan
         try:
             if request is None:
                 request = planning_chat.intent(message.text)
             if not request:
                 return False
-            text, keyboard = await planning_chat.handle(store.path, *request, now(), assistant)
+            text, draft = await planning_chat.handle(store.path, *request, now(), assistant, shown_plan)
         except ValueError as exc:
-            text, keyboard = str(exc), None
+            shown_plan = None
+            text, draft = str(exc), None
         pending_style = dialog.pending = dialog.focus_id = None
         chunks = split_telegram_message(text)
         for chunk in chunks[:-1]:
             await message.answer(chunk)
-        await message.answer(chunks[-1], reply_markup=keyboard)
+        await message.answer(chunks[-1], reply_markup=planning_chat.buttons_for(draft) if draft else None)
+        if draft:
+            shown_plan = (draft.id, draft.version)
         return True
 
     @dispatcher.callback_query(F.data.regexp(r"plan:\d{1,18}:\d{1,9}:(?:approve|cancel)\Z"))
@@ -634,6 +640,8 @@ def create_dispatcher(
         _, status = store.reschedule(int(tid), today + timedelta(days=1), current, int(rev))
         if status == "updated":
             await callback.answer("Đã dời sang ngày mai.")
+        elif status == "conflict":
+            await callback.answer("Khung giờ đã bận hoặc ngoài giờ rảnh. Hãy chọn ngày khác.")
         elif status == "past":
             await callback.answer("Giờ nhắc đã qua. Chọn ngày khác bằng /move nhé.")
         else:

@@ -184,8 +184,10 @@ class TaskStore:
             if slot:
                 from planning import fits
                 start, end = (value + shift for value in slot)
-                if start <= stamp or not fits(db, start, end, task_id):
-                    return task, "busy"
+                if start <= stamp:
+                    return task, "past"
+                if not fits(db, start, end, task_id):
+                    return task, "conflict"
                 db.execute("UPDATE busy_slots SET start_utc=?,end_utc=? WHERE task_id=?", (start, end, task_id))
             # Move farthest first to avoid transient collisions on the unique active-time index.
             for rid, fire, _ in sorted(alerts, key=lambda r: r[1], reverse=shift > 0):

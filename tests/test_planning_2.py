@@ -47,7 +47,7 @@ class DraftTests(unittest.TestCase):
             self.assertEqual(self.count(table), 2)
         second = p.preview(self.path, "Second", [60], self.now)
         self.assertEqual(second.slots[0].start, int(self.now.replace(hour=8).timestamp()) + 86400)
-        self.assertEqual(self.store.reschedule(1, self.now.date()+timedelta(days=2), self.now)[1], "busy")
+        self.assertEqual(self.store.reschedule(1, self.now.date()+timedelta(days=2), self.now)[1], "conflict")
 
     def test_recheck(self):
         d = p.preview(self.path, "Test", [60]*2, self.now)

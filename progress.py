@@ -24,11 +24,13 @@ def report(db, monday, until=None):
                        (start, end)).fetchone()[0]
     sunday = monday + timedelta(days=6)
     lines = [f"Tuần {monday:%d/%m} – {sunday:%d/%m/%Y} · hoàn thành {count} việc"]
-    for sid, title in db.execute("SELECT id,title FROM series WHERE habit=1 ORDER BY id"):
+    for sid, title, stopped in db.execute("SELECT id,title,stopped_at_utc FROM series WHERE habit=1 ORDER BY id"):
         done = skipped = total = streak = 0
         for due, completed, skip in db.execute("""
                 SELECT due_at_utc,completed_at_utc,skipped FROM tasks
                 WHERE series_id=? AND due_at_utc<? ORDER BY due_at_utc,id""", (sid, end)):
+            if stopped is not None and due > stopped and skip:
+                continue
             finished = completed is not None and completed < end
             streak = streak + 1 if finished else 0
             if due >= start:

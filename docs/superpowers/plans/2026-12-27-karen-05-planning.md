@@ -72,5 +72,5 @@
 
 ## Kiểm chứng cục bộ
 
-- Đã thử bằng SQLite tạm, Telegram và Gemini giả lập, gồm duyệt trùng, lịch thiếu chỗ, thay đổi giờ rảnh trước duyệt, bỏ buổi và tiến độ tuần. Chưa nghiệm thu Telegram thật hoặc chạy GitHub Actions.
+- 139 kiểm thử cục bộ đạt. Đã thử bằng SQLite tạm, Telegram và Gemini giả lập, gồm duyệt trùng, lịch thiếu chỗ, thay đổi giờ rảnh trước duyệt, bỏ buổi và tiến độ tuần. Chưa nghiệm thu Telegram thật hoặc chạy GitHub Actions.
 - Mặc định tìm chỗ trong 14 ngày tính cả hôm nay. Chỉ tính giờ rảnh đã đặt và khoảng bận nội bộ. Bản nháp mới thay thế bản cũ.

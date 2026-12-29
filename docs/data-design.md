@@ -130,7 +130,7 @@ A transaction reserves the local date before sending a standalone greeting
 or appending it to a matching briefing. A failed attempt still consumes that
 day to avoid duplicates. The next scan will not replay a missed greeting.
 
-## Planning (v6–v8)
+## Planning (v6–v9)
 
 - v6 stores task priority, category, duration and weekly availability in
   Vietnam local time. Existing tasks start at priority 2.
@@ -143,3 +143,4 @@ day to avoid duplicates. The next scan will not replay a missed greeting.
   reports. Monday midnight in Vietnam starts the week. Completed task counts
   use the completion timestamp. Habit ratios count due occurrences, including
   skips in the denominator. Goal progress counts approved sessions.
+- v9 records when a series was stopped so cancelled future occurrences do not count as skipped habits.

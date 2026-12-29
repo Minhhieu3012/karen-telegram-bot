@@ -307,6 +307,9 @@ def _serialize_task(task: Task) -> dict[str, Any]:
         "id": task.id,
         "title": task.title,
         "due_date": task.due_date.isoformat(),
+        **({"priority": task.priority} if task.priority != 2 else {}),
+        **({"category": task.category} if task.category else {}),
+        **({"duration_min": task.duration_min} if task.duration_min else {}),
         **({"due_at": reminders.local_time(task.due_at_utc)} if task.due_at_utc is not None else {}),
     }
 
@@ -436,7 +439,7 @@ class KarenAssistant:
             if call.name == "list_series":
                 return {"ok": True, "series": recurrence.series_list(self.store.path)}
             if call.name == "stop_repeat":
-                return {"ok": recurrence.stop_series(self.store.path, args.get("series_id"))}
+                return {"ok": recurrence.stop_series(self.store.path, args.get("series_id"), self.now())}
             if call.name == "set_reminder":
                 if args.keys() - {"task_id", "title", "due_at", "fire_at", "minutes", "before"}:
                     return {"ok": False, "error": "Tham số nhắc không hợp lệ."}
@@ -498,6 +501,8 @@ class KarenAssistant:
             if new_due_date is None:
                 return {"ok": False, "error": "new_due_date phải có định dạng YYYY-MM-DD hợp lệ."}
             task, status = self.store.reschedule(task_id, new_due_date, self.now())
+            if status == "conflict":
+                return {"ok": False, "status": status, "error": "Khung giờ đã bận hoặc ngoài giờ rảnh. Chọn ngày khác."}
             if status in ("past", "busy"):
                 return {"ok": False, "status": status, "error": "Giờ mới đã qua hoặc đang gửi. Hỏi lại ngày."}
             if status == "updated" and task is not None:

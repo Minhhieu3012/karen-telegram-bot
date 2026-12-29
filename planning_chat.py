@@ -1,5 +1,6 @@
 """Owner-only Vietnamese planning requests and command fallbacks."""
 import re
+from contextlib import closing
 from datetime import date, datetime, timedelta
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from tasks import VIETNAM
@@ -10,7 +11,6 @@ import recurrence
 from checkins import DAYS
 from companion import phrase
 from migrations import connect
-from contextlib import closing
 
 
 def days_for(text):
@@ -24,8 +24,16 @@ def days_for(text):
     return ",".join(result)
 
 
+def local_clock(value, days):
+    clock = value.lower().replace("h", ":00").zfill(5)
+    hour = int(clock[:2])
+    if days.casefold() == "mỗi tối" and 1 <= hour < 12:
+        return str(hour + 12) + clock[2:]
+    return clock
+
+
 def intent(raw):
-    text = phrase(raw)
+    text = re.sub(r"^(?:giúp|cho) (?:mình|anh|tôi) ", "", phrase(raw), flags=re.I)
     lower = text.casefold()
     if lower.rstrip("?") in ("tuần này mình làm được gì", "tuần này anh làm được gì", "tiến độ tuần này",
                               "xem báo cáo tuần", "báo cáo tuần", "xem tiến độ tuần này"):
@@ -36,8 +44,8 @@ def intent(raw):
         return "week", "off"
     if m := re.fullmatch(r"(?:bật|gửi) báo cáo tuần(?: (?:mỗi )?chủ nhật)? lúc (\d\d:\d\d)", lower):
         return "week", m[1]
-    if m := re.fullmatch(r"(?:tạo|thêm|đặt) thói quen (.+?) lúc (\d\d:\d\d) (.+)", text, re.I):
-        return "habit", f"{days_for(m[3].casefold())} {m[2]} {m[1]}"
+    if m := re.fullmatch(r"(?:tạo|thêm|đặt) thói quen (.+?) lúc (\d{1,2}(?::\d\d|h)) (.+)", text, re.I):
+        return "habit", f"{days_for(m[3].casefold())} {local_clock(m[2], m[3])} {m[1]}"
     if re.match(r"(?:tạo|thêm|đặt) thói quen\b", lower):
         raise ValueError("Ví dụ “Tạo thói quen đọc sách lúc 20:00 mỗi thứ Hai, Tư và Sáu”.")
     if lower in ("duyệt kế hoạch", "duyệt lịch", "xác nhận kế hoạch"):
@@ -51,15 +59,15 @@ def intent(raw):
     if m := re.fullmatch(r"(?:chia|lập|lên|tạo) (?:kế hoạch|lịch)(?: học)? (.+?) (?:thành |gồm )?"
                          r"(\d{1,3}) buổi,? mỗi buổi (\d{1,4}) phút(,? nhắc (?:mình |anh )?khi bắt đầu)?", text, re.I):
         return "plan", (m[1], int(m[2]), int(m[3]), bool(m[4]))
-    if re.match(r"(?:chia|lập|lên|tạo) (?:kế hoạch|lịch học)\b", lower) or lower.startswith("bỏ buổi "):
+    if re.search(r"\b(?:chia|lập|lên|tạo|xếp|sắp xếp) (?:kế hoạch|lịch học)\b", lower) or lower.startswith("bỏ buổi "):
         raise ValueError(PLAN_HELP)
     if re.fullmatch(r"(?:xem )?(?:lịch|giờ) rảnh(?: của (?:mình|anh))?\??", text, re.I):
         return "availability", ""
     m = re.fullmatch(r"(?:(?:mình|anh|tôi) )?rảnh (.+?) từ (\d{1,2}(?::\d\d|h)) (?:đến|tới) (\d{1,2}(?::\d\d|h))", text, re.I)
     if m:
-        a, b = [s.lower().replace("h", ":00").zfill(5) for s in m.groups()[1:]]
+        a, b = [local_clock(s, m[1]) for s in m.groups()[1:]]
         return "availability", f"{days_for(m[1].casefold())} {a}-{b}"
-    m = re.fullmatch(r"(?:đặt |đổi |sửa )?(ưu tiên|thời lượng|nhóm|tên) (?:cho )?(?:việc )?(.+?) (?:là|thành|lên|xuống) (.+)", text, re.I)
+    m = re.fullmatch(r"(?:đặt |đổi |sửa )(ưu tiên|thời lượng|nhóm|tên) (?:cho )?(?:việc )?(.+?) (?:là|thành|lên|xuống) (.+)", text, re.I)
     if m:
         key = {"ưu tiên": "priority", "thời lượng": "duration_min", "nhóm": "category", "tên": "title"}[m[1].casefold()]
         return "edit", (m[2], key, m[3])
@@ -83,6 +91,8 @@ def edit(path, args):
         if len(ids) != 1:
             raise ValueError("Em cần đúng một việc khớp tên. Xem /list ids rồi chọn việc bằng /edit nhé.")
         task_id, = ids
+    if key not in ("duration_min", "priority", "title", "category"):
+        raise ValueError("Chọn title, category, duration hoặc priority.")
     if key in ("duration_min", "priority"):
         value = value.casefold().removesuffix(" phút")
         if not re.fullmatch(r"\d{1,4}", value):
@@ -91,7 +101,7 @@ def edit(path, args):
     return planning.edit_task(path, task_id, **{key: value})
 
 
-async def handle(path, command, args, now, assistant):
+async def handle(path, command, args, now, assistant, shown):
     if command == "habit":
         parts = args.split(maxsplit=2)
         if len(parts) != 3 or len(parts[2]) > 100:
@@ -107,7 +117,7 @@ async def handle(path, command, args, now, assistant):
         day = now.astimezone(VIETNAM).date()
         return progress.weekly_report(path, day - timedelta(days=day.weekday()), now), None
     if command == "plan":
-        return await plan_request(path, args, now, assistant)
+        return await plan_request(path, args, now, assistant, shown)
     if command == "availability":
         return planning.availability(path, args), None
     if command == "edit":
@@ -131,9 +141,13 @@ def render(draft, note=""):
         finish = start + timedelta(minutes=slot.minutes)
         lines.append(f"{i}. {start:%d/%m %H:%M}–{finish:%H:%M} · {slot.title}")
     lines.append("Chưa ghi lịch. Bạn có thể nói “Bỏ buổi 2”, “Duyệt kế hoạch” hoặc “Hủy bản nháp”.")
+    return "\n".join(lines), draft
+
+
+def buttons_for(draft):
     buttons = [InlineKeyboardButton(text=label, callback_data=f"plan:{draft.id}:{draft.version}:{op}")
                for label, op in (("Duyệt lịch", "approve"), ("Hủy bản nháp", "cancel"))]
-    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=[buttons])
+    return InlineKeyboardMarkup(inline_keyboard=[buttons])
 
 
 def action(path, did, version, op, now, index=None):
@@ -143,7 +157,7 @@ def action(path, did, version, op, now, index=None):
     return ("Đã ghi các buổi đã duyệt vào lịch." if op == "approve" else "Đã hủy bản nháp."), None
 
 
-async def plan_request(path, args, now, assistant):
+async def plan_request(path, args, now, assistant, shown):
     note = ""
     if isinstance(args, tuple):
         goal, count, length, remind = args
@@ -163,6 +177,8 @@ async def plan_request(path, args, now, assistant):
             return render(planning.current(path))
         if args in ("approve", "cancel") or re.fullmatch(r"drop \d{1,3}", args):
             d = planning.current(path)
+            if shown != (d.id, d.version):
+                raise ValueError("Bạn xem lại bản nháp bằng /plan trước khi quyết định nhé.")
             op, _, index = args.partition(" ")
             return action(path, d.id, d.version, op, now, int(index) if index else None)
         parts = [s.strip() for s in args.split("|")]
