@@ -180,6 +180,13 @@ class TaskStore:
             if ((task.due_at_utc is not None and task.due_at_utc + shift <= stamp)
                     or any(fire + shift <= stamp for _, fire, _ in alerts)):
                 return task, "past"
+            slot = db.execute("SELECT start_utc,end_utc FROM busy_slots WHERE task_id=?", (task_id,)).fetchone()
+            if slot:
+                from planning import fits
+                start, end = (value + shift for value in slot)
+                if start <= stamp or not fits(db, start, end, task_id):
+                    return task, "busy"
+                db.execute("UPDATE busy_slots SET start_utc=?,end_utc=? WHERE task_id=?", (start, end, task_id))
             # Move farthest first to avoid transient collisions on the unique active-time index.
             for rid, fire, _ in sorted(alerts, key=lambda r: r[1], reverse=shift > 0):
                 db.execute("UPDATE reminders SET fire_utc=?,retry_utc=0,attempts=0 WHERE id=?",

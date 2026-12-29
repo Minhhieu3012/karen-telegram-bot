@@ -83,6 +83,20 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(self.database)) as db:
             return db.execute("SELECT id, title, due_date, is_done FROM tasks ORDER BY id").fetchall()
 
+    async def test_planning_preview(self):
+        await self.command("Mình rảnh thứ Hai, Tư và Sáu từ 19h đến 20h")
+        preview, = await self.command("Chia kế hoạch học FastAPI thành 14 buổi, mỗi buổi 60 phút.")
+        self.assertIn("thiếu 8", preview.text.lower())
+        self.assertFalse(self.stored_tasks())
+        old = preview.reply_markup.inline_keyboard[0][0].callback_data
+        await self.command("Bỏ buổi 2")
+        await self.click(old)
+        self.assertFalse(self.stored_tasks())
+        await self.command("Duyệt kế hoạch")
+        self.assertEqual(len(self.stored_tasks()), 5)
+        await self.command("Duyệt kế hoạch")
+        self.assertEqual(len(self.stored_tasks()), 5)
+
     async def test_companion_offline_and_guard(self):
         from delivery import dispatch_due
         import checkins

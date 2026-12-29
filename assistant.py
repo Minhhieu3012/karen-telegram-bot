@@ -550,6 +550,25 @@ class KarenAssistant:
 
         return {"ok": False, "error": f"Không hỗ trợ công cụ '{call.name}'."}
 
+    async def suggest_sessions(self, goal, minutes):
+        """Isolated content request. Never expose tools, tasks, memories or the previous session."""
+        async with self._lock:
+            if memory.is_private(self.store.path) or companion.mode_for(self.store.path) != "work":
+                raise ValueError("Gợi ý AI cần chế độ làm việc và tắt riêng tư.")
+            try:
+                result = await asyncio.wait_for(self.client.create(
+                    model=self.model, input=json.dumps({"goal": goal, "minutes": minutes}, ensure_ascii=False),
+                    system_instruction="Trả về duy nhất mảng JSON các tên buổi học bằng tiếng Việt theo thứ tự, "
+                    "mỗi phần tử minutes ứng với một tên tối đa 80 ký tự. Không đặt lịch, không thêm ngày giờ.",
+                    tools=[], previous_interaction_id=None), timeout=self.timeout_seconds)
+                names = json.loads(result.output_text or "null")
+                if (not result.function_calls and isinstance(names, list) and len(names) == len(minutes)
+                        and all(isinstance(t, str) and 1 <= len(t.strip()) <= 80 for t in names)):
+                    return [" ".join(t.split()) for t in names]
+            except (InteractionError, TimeoutError, ValueError, TypeError):
+                pass
+            raise ValueError("Chưa lấy được nội dung từ Gemini. Có thể lập lịch thủ công.")
+
     async def reply(self, user_text: str) -> str:
         async with self._lock:
             if memory.is_private(self.store.path):

@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 
 
-VERSION = 6
+VERSION = 7
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -86,6 +86,19 @@ def migrate(db: sqlite3.Connection, *, target: int = VERSION) -> None:
             ) STRICT
         """)
         db.execute("PRAGMA user_version = 6")
+    if version < 7 <= target:
+        db.execute("""CREATE TABLE drafts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, version INTEGER NOT NULL,
+            payload TEXT NOT NULL) STRICT""")
+        db.execute("""CREATE TABLE goals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
+            created_at_utc INTEGER NOT NULL) STRICT""")
+        db.execute("ALTER TABLE tasks ADD COLUMN goal_id INTEGER REFERENCES goals(id)")
+        db.execute("""CREATE TABLE busy_slots (
+            task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+            start_utc INTEGER NOT NULL, end_utc INTEGER NOT NULL CHECK(end_utc>start_utc)) STRICT""")
+        db.execute("CREATE INDEX busy_start ON busy_slots(start_utc)")
+        db.execute("PRAGMA user_version = 7")
 
 
 def _v1(db: sqlite3.Connection) -> None:

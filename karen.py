@@ -545,7 +545,16 @@ def create_dispatcher(
         await message.answer(chunks[-1], reply_markup=keyboard)
         return True
 
-    @dispatcher.message(Command("edit", "availability"))
+    @dispatcher.callback_query(F.data.regexp(r"plan:\d{1,18}:\d{1,9}:(?:approve|cancel)\Z"))
+    async def plan_button(callback: CallbackQuery):
+        _, did, version, op = callback.data.split(":")
+        try:
+            reply, _ = planning_chat.action(store.path, int(did), int(version), op, now())
+        except ValueError as exc:
+            reply = str(exc)
+        await callback.answer(reply, show_alert=True)
+
+    @dispatcher.message(Command("edit", "availability", "plan"))
     async def planning_command(message: Message, command: CommandObject):
         await local_planning(message, (command.command, (command.args or "").strip()))
 
