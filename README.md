@@ -14,6 +14,30 @@ Karen is a Python backend for a personal task manager on Telegram. In a private 
 
 With Gemini enabled, try `Mai thêm việc PR` to schedule a task for tomorrow. Natural-language requests also support listing, completing, rescheduling and requesting deletion. To authorize a deletion, reply `Xác nhận xóa #ID` when Karen asks, replacing `#ID` with the task number. Telegram replies are in Vietnamese.
 
+## Goals and study plans
+
+Say “Mình rảnh thứ Hai, Tư và Sáu từ 19h đến 21h”, then “Chia kế hoạch
+học FastAPI thành 14 buổi, mỗi buổi 60 phút”. Add “nhắc khi bắt đầu”
+to request reminders. Gemini can propose session names using only the goal
+and minutes. Local scheduling works without it. Use “Bỏ buổi 2” to remove a
+session, then “Duyệt kế hoạch” or “Hủy bản nháp”. A new preview replaces
+the previous one. No task is created before approval.
+
+- `/availability 2,4,6 08:00-10:00 19:00-20:00` replaces those weekdays.
+  `/availability daily off` clears all windows.
+- `/plan Web | HTML=30; CSS=60 | remind` uses manual titles and minutes.
+  Omit the final field for no reminder. Use `/plan` to reopen the draft,
+  `/plan drop 2`, `/plan approve` or `/plan cancel`.
+- `/edit 1 priority 1` uses priority 1 (highest) to 3. Other fields are
+  title, category and duration in minutes. Get IDs with `/list ids`.
+- `/habit 2,4,6 20:00 Đọc sách` creates a recurring habit. `/week` shows
+  progress and `/week makeup` previews moving overdue study sessions.
+  Sunday reports require `/week 21:00` and can be disabled with `/week off`.
+
+Scheduling uses the next 14 Vietnam dates including today, up to 50
+sessions, and only local reserved intervals. Deadlines are not busy periods.
+Google Calendar is not connected.
+
 ## Companion
 
 Try these messages in the owner's private chat. Settings are local and
