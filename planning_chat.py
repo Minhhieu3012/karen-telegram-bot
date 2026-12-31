@@ -5,6 +5,8 @@ from datetime import date, datetime, timedelta
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from tasks import VIETNAM
 
+import math
+import memory
 import calendar_reader
 import planning
 import progress
@@ -35,7 +37,17 @@ def local_clock(value, days):
 
 def intent(raw):
     text = re.sub(r"^(?:giúp|cho) (?:mình|anh|tôi) ", "", phrase(raw), flags=re.I)
-    lower = text.casefold()
+    lower = text.casefold().rstrip("?")
+    if lower.endswith("chỉ lịch nội bộ"):
+        base = text.rstrip("?")[:-len("chỉ lịch nội bộ")].rstrip(" ,?")
+        if base.casefold().endswith("chỉ lịch nội bộ"):
+            raise ValueError("Em chưa hiểu yêu cầu. Thử “Mai mình rảnh khi nào, chỉ lịch nội bộ?”")
+        request = intent(base)
+        if request and request[0] in ("free", "plan", "week"):
+            return "local_" + request[0], request[1]
+    if (re.search(r"\b(?:rảnh|trống)\b", lower) and not re.search(r"\btừ \d", lower)
+            and re.search(r"lúc nào|khi nào|mấy giờ|giờ nào|khung (?:giờ )?nào|không$|còn trống", lower)):
+        return "free", lower
     if request := calendar_reader.intent(lower):
         return request
     if lower.rstrip("?") in ("tuần này mình làm được gì", "tuần này anh làm được gì", "tiến độ tuần này",
@@ -104,7 +116,63 @@ def edit(path, args):
     return planning.edit_task(path, task_id, **{key: value})
 
 
-async def handle(path, command, args, now, assistant, shown):
+async def calendar_options(path, reader, start, days, local=False, required=False):
+    if local:
+        return {"calendar": "local"}
+    if not reader or not reader.connected:
+        if required:
+            raise ValueError("Đã ngắt lịch Google. Kết nối lại hoặc lập bản nháp mới chỉ dùng lịch nội bộ.")
+        return {"calendar": "internal"}
+    if memory.is_private(path):
+        raise ValueError("Chế độ riêng tư đang chặn lịch Google. " + calendar_reader.LOCAL)
+    busy = await reader.busy_between(start, start + timedelta(days=days))
+    return {"calendar": "google", "external": [
+        (int(a.timestamp()) // 60 * 60, math.ceil(b.timestamp() / 60) * 60) for a, b in busy]}
+
+
+def source(calendar):
+    return "Đã tính cả lịch Google." if calendar == "google" else "Chỉ tính lịch nội bộ."
+
+
+async def free_request(path, args, now, reader, local):
+    text = args.casefold().strip()
+    match = re.search(r"\b(\d{1,4}|một|hai|ba|nửa)\s*(phút|tiếng|giờ)\b", text)
+    minutes = 1
+    if match:
+        number = match[1]
+        minutes = int(number) if number.isdecimal() else {"một": 1, "hai": 2, "ba": 3, "nửa": .5}[number]
+        minutes = int(minutes * (1 if match[2] == "phút" else 60))
+    if text.isdecimal() and len(text) <= 4:
+        minutes = int(text)
+    if not 1 <= minutes <= 1440:
+        raise ValueError("Bạn cần bao nhiêu phút, từ 1 đến 1440?")
+    if re.search(r"thứ |chủ nhật|tuần|tháng|\d/|\d+h|\d:|hôm qua", text):
+        raise ValueError("Bạn chọn hôm nay, mai hoặc ngày kia nhé. Ví dụ “Mai mình rảnh 60 phút không?”")
+    offset = 2 if "ngày kia" in text or "ngày mốt" in text else int("mai" in text)
+    start = now.astimezone(VIETNAM).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=offset)
+    options = await calendar_options(path, reader, start, 1, local)
+    slots = planning.available(path, start.date(), now, options.get("external", ()))
+    lines = []
+    period = re.search(r"\b(sáng|chiều|tối)\b", text)
+    low, high = {"sáng": (0, 12), "chiều": (12, 18), "tối": (18, 24)}[period[1]] if period else (0, 24)
+    for a, b in slots:
+        a = max(a, int((start + timedelta(hours=low)).timestamp()))
+        b = min(b, int((start + timedelta(hours=high)).timestamp()))
+        left, right = datetime.fromtimestamp(a, VIETNAM), datetime.fromtimestamp(b, VIETNAM)
+        if b - a >= minutes * 60:
+            lines.append(f"{left:%H:%M}–{right:%H:%M}")
+    answer = ", ".join(lines) if lines else "Em chưa tìm thấy khoảng phù hợp. Thử “Mình rảnh mỗi ngày từ 19h đến 21h”."
+    return f"{start:%d/%m} · giờ Việt Nam · {source(options['calendar'])}\n{answer}", None
+
+
+async def handle(path, command, args, now, assistant, shown, reader=None):
+    local = command.startswith("local_")
+    command = command.removeprefix("local_")
+    if command in ("free", "plan", "week") and isinstance(args, str) and args.startswith("local "):
+        local, args = True, args[6:]
+    today = now.astimezone(VIETNAM).replace(hour=0, minute=0, second=0, microsecond=0)
+    if command == "free":
+        return await free_request(path, args, now, reader, local)
     if command == "habit":
         parts = args.split(maxsplit=2)
         if len(parts) != 3 or len(parts[2]) > 100:
@@ -114,13 +182,14 @@ async def handle(path, command, args, now, assistant, shown):
         return f"Đã tạo thói quen {title} lúc {clock}. Dùng /repeat để quản lý lịch lặp.", None
     if command == "week":
         if args == "makeup":
-            return render(progress.makeup(path, now), "Duyệt sẽ dời buổi cũ và thay lời nhắc bằng giờ bắt đầu mới.")
+            options = await calendar_options(path, reader, today, planning.HORIZON, local)
+            return render(progress.makeup(path, now, **options), "Duyệt sẽ dời buổi cũ và thay lời nhắc bằng giờ bắt đầu mới.")
         if args:
             return progress.configure(path, args), None
         day = now.astimezone(VIETNAM).date()
         return progress.weekly_report(path, day - timedelta(days=day.weekday()), now), None
     if command == "plan":
-        return await plan_request(path, args, now, assistant, shown)
+        return await plan_request(path, args, now, assistant, shown, reader, local, today)
     if command == "availability":
         return planning.availability(path, args), None
     if command == "edit":
@@ -137,6 +206,7 @@ def render(draft, note=""):
     lines = [f"Bản nháp · {draft.goal}", f"{draft.start_date} → {end} · giờ Việt Nam",
              f"{len(draft.slots)} buổi · thiếu {draft.missing} chỗ",
              "Nhắc khi bắt đầu" if draft.remind else "Không đặt nhắc"]
+    lines.append(source(draft.calendar))
     if note:
         lines.append(note)
     for i, slot in enumerate(draft.slots, 1):
@@ -153,14 +223,23 @@ def buttons_for(draft):
     return InlineKeyboardMarkup(inline_keyboard=[buttons])
 
 
-def action(path, did, version, op, now, index=None):
-    revised = planning.decide(path, did, version, op, now, index)
+async def action(path, did, version, op, now, index=None, reader=None):
+    external = None
+    if op == "approve":
+        draft = planning.current(path)
+        if (draft.id, draft.version) != (did, version):
+            raise ValueError("Bản nháp đã thay đổi. Hãy xem lại trước khi duyệt.")
+        start = datetime.fromisoformat(draft.start_date).replace(tzinfo=VIETNAM)
+        options = await calendar_options(path, reader, start, planning.HORIZON,
+                                         draft.calendar == "local", draft.calendar == "google")
+        external = options.get("external")
+    revised = planning.decide(path, did, version, op, now, index, external=external)
     if revised:
         return render(revised)
     return ("Đã ghi các buổi đã duyệt vào lịch." if op == "approve" else "Đã hủy bản nháp."), None
 
 
-async def plan_request(path, args, now, assistant, shown):
+async def plan_request(path, args, now, assistant, shown, reader, local, today):
     note = ""
     if isinstance(args, tuple):
         goal, count, length, remind = args
@@ -168,7 +247,7 @@ async def plan_request(path, args, now, assistant, shown):
             raise ValueError(PLAN_HELP)
         minutes = [length] * count
         titles = None
-        if assistant is not None:
+        if assistant is not None and not memory.is_private(path):
             try:
                 titles = await assistant.suggest_sessions(goal, minutes)
             except ValueError as exc:
@@ -183,7 +262,7 @@ async def plan_request(path, args, now, assistant, shown):
             if shown != (d.id, d.version):
                 raise ValueError("Bạn xem lại bản nháp bằng /plan trước khi quyết định nhé.")
             op, _, index = args.partition(" ")
-            return action(path, d.id, d.version, op, now, int(index) if index else None)
+            return await action(path, d.id, d.version, op, now, int(index) if index else None, reader)
         parts = [s.strip() for s in args.split("|")]
         if len(parts) not in (2, 3) or (len(parts) == 3 and parts[2] != "remind"):
             raise ValueError(PLAN_HELP)
@@ -196,5 +275,6 @@ async def plan_request(path, args, now, assistant, shown):
                 raise ValueError(PLAN_HELP)
             titles.append(title.strip())
             minutes.append(int(length))
-    draft = planning.preview(path, goal, minutes, now, titles=titles, remind=remind)
+    options = await calendar_options(path, reader, today, planning.HORIZON, local)
+    draft = planning.preview(path, goal, minutes, now, titles=titles, remind=remind, **options)
     return render(draft, note)

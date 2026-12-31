@@ -546,7 +546,7 @@ def create_dispatcher(
                 text = await calendar_reader.manage(reader, request[1], now(), memory.is_private(store.path))
                 draft = None
             else:
-                text, draft = await planning_chat.handle(store.path, *request, now(), assistant, shown_plan)
+                text, draft = await planning_chat.handle(store.path, *request, now(), assistant, shown_plan, reader)
         except ValueError as exc:
             shown_plan = None
             text, draft = str(exc), None
@@ -563,12 +563,12 @@ def create_dispatcher(
     async def plan_button(callback: CallbackQuery):
         _, did, version, op = callback.data.split(":")
         try:
-            reply, _ = planning_chat.action(store.path, int(did), int(version), op, now())
+            reply, _ = await planning_chat.action(store.path, int(did), int(version), op, now(), reader=reader)
         except ValueError as exc:
             reply = str(exc)
         await callback.answer(reply, show_alert=True)
 
-    @dispatcher.message(Command("edit", "availability", "plan", "habit", "week", "calendar"))
+    @dispatcher.message(Command("edit", "availability", "plan", "habit", "week", "calendar", "free"))
     async def planning_command(message: Message, command: CommandObject):
         await local_planning(message, (command.command, (command.args or "").strip()))
 

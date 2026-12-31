@@ -14,6 +14,13 @@ Ask “Cập nhật lịch Google” to check access or “Ngắt kết nối l�
 remove the local token. Revoke the grant separately in your Google account.
 Fallback commands are `/calendar`, `/calendar refresh`, `/calendar disconnect`.
 
+Set a weekly window with “Mình rảnh mỗi ngày từ 14h đến 17h”, then ask
+“Mai mình rảnh lúc nào để học thêm một tiếng?” or `/free mai 60 phút`.
+Karen subtracts approved sessions and Google busy time, including all-day blocks.
+If Google is unavailable, append “chỉ lịch nội bộ” to the question or new plan
+(`/free local mai`, `/plan local SQL | JOIN=60`). Approval checks the calendar
+again unless the draft was explicitly local. Nothing is written to Google.
+
 ## Try it
 
 | Telegram input                     | Result                                                                                           |

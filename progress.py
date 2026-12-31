@@ -56,12 +56,12 @@ def weekly_report(path, monday, now=None):
         return report(db, monday, int(now.timestamp()) if now else None)
 
 
-def makeup(path, now):
+def makeup(path, now, **calendar):
     with closing(connect(path)) as db:
         rows = db.execute("""SELECT id,revision,title,duration_min FROM tasks
             WHERE goal_id IS NOT NULL AND is_done=0 AND skipped=0 AND due_at_utc<?
             ORDER BY due_date,priority,id LIMIT 50""", (int(now.timestamp()),)).fetchall()
     if not rows:
         raise ValueError("Không có buổi học quá hạn cần xếp lại.")
-    return planning.preview(path, "Học bù", [r[3] for r in rows], now,
+    return planning.preview(path, "Học bù", [r[3] for r in rows], now, **calendar,
                             titles=[r[2][:100] for r in rows], originals=[r[:2] for r in rows], remind=True)
