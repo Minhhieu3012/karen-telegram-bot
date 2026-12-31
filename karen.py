@@ -204,6 +204,7 @@ def render_start(ai_enabled: bool, style: companion.Style = companion.Style()) -
         "• Thử “Mình rảnh mỗi ngày từ 19h đến 21h” rồi “Chia kế hoạch học FastAPI thành 14 buổi, mỗi buổi 60 phút”.",
         "• /availability · /edit · /plan · /habit · /week — Giờ rảnh, sửa việc, kế hoạch, thói quen và báo cáo tuần",
         "• Thử “Gọi mình là Hiếu, nói ngắn gọn” hoặc /style để xem thiết lập.",
+        "• Hỏi “Mai mình rảnh lúc nào để học thêm một tiếng?” · /free · /calendar",
         "• /remember, /memories, /forget · /private on hoặc off",
         "• <code>/reset</code> — Bắt đầu cuộc trò chuyện mới với em",
     ])
@@ -547,7 +548,7 @@ def create_dispatcher(
                 text = await calendar_reader.manage(reader, request[1], now(), memory.is_private(store.path))
                 draft = None
             else:
-                text, draft = await planning_chat.handle(store.path, *request, now(), assistant, shown_plan, reader)
+                text, draft = await planning_chat.handle(store.path, *request, now, assistant, shown_plan, reader)
         except ValueError as exc:
             shown_plan = None
             text, draft = str(exc), None
@@ -564,7 +565,7 @@ def create_dispatcher(
     async def plan_button(callback: CallbackQuery):
         _, did, version, op = callback.data.split(":")
         try:
-            reply, _ = await planning_chat.action(store.path, int(did), int(version), op, now(), reader=reader)
+            reply, _ = await planning_chat.action(store.path, int(did), int(version), op, now, reader=reader)
         except ValueError as exc:
             reply = str(exc)
         await callback.answer(reply, show_alert=True)
@@ -737,7 +738,8 @@ async def run(settings: Settings, *, background: bool = False) -> None:
         LOGGER.info("Chưa đặt GEMINI_API_KEY; Karen chạy ở chế độ lệnh nhanh.")
 
     try:
-        snapshots = asyncio.create_task(backup.daily_loop(database))
+        stop_backup = asyncio.Event()
+        snapshots = asyncio.create_task(backup.daily_loop(database, stop_backup))
         async with Bot(settings.token) as bot:
             dispatcher = create_dispatcher(settings.owner_id, store, assistant=assistant)
             LOGGER.info("Đang dùng SQLite tại %s", database)
@@ -751,8 +753,8 @@ async def run(settings: Settings, *, background: bool = False) -> None:
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
     finally:
-        snapshots.cancel()
-        await asyncio.gather(snapshots, return_exceptions=True)
+        stop_backup.set()
+        await snapshots
         if assistant is not None:
             await assistant.aclose()
 

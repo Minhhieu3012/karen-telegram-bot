@@ -58,6 +58,13 @@ class BackupTests(unittest.TestCase):
         self.assertFalse(new.exists())
         self.assertEqual(self.path.read_bytes(), old)
 
+    def test_single_instance(self):
+        with backup.single_instance(self.path.parent):
+            with self.assertRaises(OSError), backup.single_instance(self.path.parent):
+                self.fail("second poller")
+        with backup.single_instance(self.path.parent):
+            pass
+
     def test_rotation(self):
         for i in range(9):
             last = backup.daily(self.path, self.now + timedelta(days=i))

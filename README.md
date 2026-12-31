@@ -55,8 +55,9 @@ the previous one. No task is created before approval.
   Sunday reports require `/week 21:00` and can be disabled with `/week off`.
 
 Scheduling uses the next 14 Vietnam dates including today, up to 50
-sessions, and only local reserved intervals. Deadlines are not busy periods.
-Google Calendar is not connected.
+sessions, local reserved intervals and optional Google Calendar busy time.
+Deadlines are not busy periods. See [operations](docs/operations.md) for daily
+backups, restore drills and the delivery review required before restart.
 
 ## Companion
 

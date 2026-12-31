@@ -120,9 +120,9 @@ def daily(source, now):
     return target
 
 
-async def daily_loop(path):
+async def daily_loop(path, stop):
     last = None
-    while True:
+    while not stop.is_set():
         now = datetime.now(VIETNAM)
         if last != now.date():
             try:
@@ -130,7 +130,10 @@ async def daily_loop(path):
                 last = now.date()
             except Exception as exc:
                 LOG.error("Backup failed (%s)", type(exc).__name__)
-        await asyncio.sleep(300)
+        try:
+            await asyncio.wait_for(stop.wait(), 300)
+        except TimeoutError:
+            pass
 
 
 @contextmanager

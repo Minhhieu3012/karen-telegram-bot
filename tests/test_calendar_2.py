@@ -22,7 +22,7 @@ class FreeTests(unittest.IsolatedAsyncioTestCase):
         self.reader.busy_between.return_value = []
 
     async def ask(self, text, shown=None):
-        return await chat.handle(self.path, *chat.intent(text), self.now, None, shown, self.reader)
+        return await chat.handle(self.path, *chat.intent(text), lambda: self.now, None, shown, self.reader)
 
     async def test_conflict(self):
         a, b, c, d, e = [self.day.replace(hour=h) for h in (14, 15, 15, 16, 17)]
@@ -47,6 +47,13 @@ class FreeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("nội bộ", text)
         self.assertIn("14:00–17:00", text)
         self.assertEqual(self.reader.busy_between.await_count, 1)
+
+    async def test_conversational_requests(self):
+        for text in ("Tìm giúp mình một tiếng rảnh chiều mai nhé", "Mai mình rảnh từ mấy giờ?",
+                     "Mai có lúc nào rảnh để học 90 phút không?"):
+            self.assertIn("14:00–17:00", (await self.ask(text))[0])
+        self.assertIsNone(chat.intent("Mình thấy trống rỗng, có thể tâm sự không?"))
+        self.assertNotIn("14:00", (await self.ask("Chiều mai mình rảnh 3 tiếng 30 phút không?"))[0])
 
     async def test_period(self):
         self.assertNotIn("14:00", (await self.ask("Sáng mai mình rảnh lúc nào?"))[0])
