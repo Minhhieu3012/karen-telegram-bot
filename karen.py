@@ -22,6 +22,7 @@ from delivery import delivery_loop, recover
 import memory
 import companion
 import planning_chat
+import calendar_reader
 import checkins
 import briefings
 import recurrence
@@ -532,6 +533,7 @@ def create_dispatcher(
         await message.answer(f"Đã làm mới cuộc trò chuyện rồi, {nickname()}. Em sẵn sàng nghe lệnh mới.")
 
     shown_plan = None
+    reader = calendar_reader.Reader(store.path.parent / calendar_reader.TOKEN)
 
     async def local_planning(message, request=None):
         nonlocal pending_style, shown_plan
@@ -540,7 +542,11 @@ def create_dispatcher(
                 request = planning_chat.intent(message.text)
             if not request:
                 return False
-            text, draft = await planning_chat.handle(store.path, *request, now(), assistant, shown_plan)
+            if request[0] == "calendar":
+                text = await calendar_reader.manage(reader, request[1], now(), memory.is_private(store.path))
+                draft = None
+            else:
+                text, draft = await planning_chat.handle(store.path, *request, now(), assistant, shown_plan)
         except ValueError as exc:
             shown_plan = None
             text, draft = str(exc), None
@@ -562,7 +568,7 @@ def create_dispatcher(
             reply = str(exc)
         await callback.answer(reply, show_alert=True)
 
-    @dispatcher.message(Command("edit", "availability", "plan", "habit", "week"))
+    @dispatcher.message(Command("edit", "availability", "plan", "habit", "week", "calendar"))
     async def planning_command(message: Message, command: CommandObject):
         await local_planning(message, (command.command, (command.args or "").strip()))
 

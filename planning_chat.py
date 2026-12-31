@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from tasks import VIETNAM
 
+import calendar_reader
 import planning
 import progress
 import recurrence
@@ -35,6 +36,8 @@ def local_clock(value, days):
 def intent(raw):
     text = re.sub(r"^(?:giúp|cho) (?:mình|anh|tôi) ", "", phrase(raw), flags=re.I)
     lower = text.casefold()
+    if request := calendar_reader.intent(lower):
+        return request
     if lower.rstrip("?") in ("tuần này mình làm được gì", "tuần này anh làm được gì", "tiến độ tuần này",
                               "xem báo cáo tuần", "báo cáo tuần", "xem tiến độ tuần này"):
         return "week", ""
