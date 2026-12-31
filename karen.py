@@ -1,4 +1,5 @@
 import argparse
+import backup
 import asyncio
 import logging
 import os
@@ -717,6 +718,7 @@ async def wait_for_telegram(bot: Bot) -> None:
 async def run(settings: Settings, *, background: bool = False) -> None:
     database = BASE_DIR / "data" / "tasks.sqlite3"
     store = TaskStore(database)
+    backup.ensure_ready(database)
     assistant: KarenAssistant | None = None
     if settings.gemini_api_key:
         client = GeminiInteractionClient(
@@ -735,6 +737,7 @@ async def run(settings: Settings, *, background: bool = False) -> None:
         LOGGER.info("Chưa đặt GEMINI_API_KEY; Karen chạy ở chế độ lệnh nhanh.")
 
     try:
+        snapshots = asyncio.create_task(backup.daily_loop(database))
         async with Bot(settings.token) as bot:
             dispatcher = create_dispatcher(settings.owner_id, store, assistant=assistant)
             LOGGER.info("Đang dùng SQLite tại %s", database)
@@ -748,6 +751,8 @@ async def run(settings: Settings, *, background: bool = False) -> None:
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
     finally:
+        snapshots.cancel()
+        await asyncio.gather(snapshots, return_exceptions=True)
         if assistant is not None:
             await assistant.aclose()
 
@@ -775,7 +780,8 @@ def main() -> int:
         return 1
 
     try:
-        asyncio.run(run(settings, background=args.background))
+        with backup.single_instance(BASE_DIR / "data"):
+            asyncio.run(run(settings, background=args.background))
     except (TokenValidationError, TelegramUnauthorizedError):
         LOGGER.error("Telegram không chấp nhận KAREN_BOT_TOKEN. Kiểm tra lại token trong .env.")
         return 1
