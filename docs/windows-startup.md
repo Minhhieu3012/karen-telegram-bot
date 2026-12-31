@@ -2,6 +2,8 @@
 
 Karen can run in the background through the `Karen - Logon` task in Windows Task Scheduler. It starts when you sign in to Windows and uses the same `.env` and `data/tasks.sqlite3` as a manual run.
 
+See [operations](operations.md) for single-instance locking, restricted data access, daily backup and safe recovery.
+
 ## Register the task
 
 Follow the [local setup](../README.md#run-locally) first. For Python 3.13, use 3.13.1 or later when creating `.venv`. The `pythonw.exe` launcher in 3.13.0 may open a console window. [CPython 3.13.1 changelog](https://docs.python.org/3.13/whatsnew/changelog.html#python-3-13-1-final)

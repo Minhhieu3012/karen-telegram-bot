@@ -2,6 +2,25 @@
 
 Karen is a Python backend for a personal task manager on Telegram. In a private chat, you can add tasks, see what is due and mark work complete. An optional Gemini integration lets you manage the same SQLite task list in conversational Vietnamese.
 
+## Optional Google Calendar
+
+Enable Google Calendar API, create a Desktop OAuth client and save its JSON as
+`data/calendar-client.json` (never in chat). Restrict access to this directory
+to the bot account. Run `python calendar_reader.py` in the virtual environment
+and authorize in your local browser. Only the primary calendar's busy intervals
+are read via [FreeBusy](https://developers.google.com/workspace/calendar/api/v3/reference/freebusy/query).
+The token lives in `data/calendar-token.json`. Neither file belongs in Git or a DB backup.
+Ask “Cập nhật lịch Google” to check access or “Ngắt kết nối lịch Google” to
+remove the local token. Revoke the grant separately in your Google account.
+Fallback commands are `/calendar`, `/calendar refresh`, `/calendar disconnect`.
+
+Set a weekly window with “Mình rảnh mỗi ngày từ 14h đến 17h”, then ask
+“Mai mình rảnh lúc nào để học thêm một tiếng?” or `/free mai 60 phút`.
+Karen subtracts approved sessions and Google busy time, including all-day blocks.
+If Google is unavailable, append “chỉ lịch nội bộ” to the question or new plan
+(`/free local mai`, `/plan local SQL | JOIN=60`). Approval checks the calendar
+again unless the draft was explicitly local. Nothing is written to Google.
+
 ## Try it
 
 | Telegram input                     | Result                                                                                           |
@@ -36,8 +55,9 @@ the previous one. No task is created before approval.
   Sunday reports require `/week 21:00` and can be disabled with `/week off`.
 
 Scheduling uses the next 14 Vietnam dates including today, up to 50
-sessions, and only local reserved intervals. Deadlines are not busy periods.
-Google Calendar is not connected.
+sessions, local reserved intervals and optional Google Calendar busy time.
+Deadlines are not busy periods. See [operations](docs/operations.md) for daily
+backups, restore drills and the delivery review required before restart.
 
 ## Companion
 

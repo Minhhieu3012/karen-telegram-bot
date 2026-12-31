@@ -83,6 +83,51 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(self.database)) as db:
             return db.execute("SELECT id, title, due_date, is_done FROM tasks ORDER BY id").fetchall()
 
+    async def test_calendar_slow_approval(self):
+        from datetime import timedelta
+        (self.database.parent / "calendar-token.json").write_text("dummy")
+        await self.command("/availability daily 16:00-18:00")
+        with patch("calendar_reader.Reader.busy_between", new_callable=AsyncMock) as busy:
+            busy.return_value = []
+            preview, = await self.command("/plan SQL | JOIN=60")
+            button = preview.reply_markup.inline_keyboard[0][0].callback_data
+            self.now = self.now.replace(minute=59, second=55)
+
+            async def late(*args):
+                self.now += timedelta(seconds=10)
+                return []
+
+            busy.side_effect = late
+            await self.click(button)
+            self.assertFalse(self.stored_tasks())
+
+    async def test_calendar_access_and_offline(self):
+        token = self.database.parent / "calendar-token.json"
+        token.write_text("dummy")
+        with patch("calendar_reader.Reader.busy_between", new_callable=AsyncMock) as busy:
+            for user, chat, kind in [(77, OWNER_ID, "private"), (OWNER_ID, -42, "group")]:
+                for msg in ("/calendar disconnect", "/free", "Cập nhật lịch Google"):
+                    self.assertEqual(await self.command(msg, user, chat, kind), [])
+                self.assertEqual(await self.click("plan:1:1:approve", user, chat, kind), [])
+            self.assertTrue(token.exists())
+            await self.command("/private on")
+            self.assertIn("riêng tư", (await self.command("Cập nhật lịch Google"))[0].text)
+            self.assertIn("riêng tư", (await self.command("/free"))[0].text)
+            busy.assert_not_called()
+            await self.command("/private off")
+            await self.command("Mình rảnh mỗi ngày từ 16h đến 18h")
+            busy.return_value = []
+            preview, = await self.command("Lập kế hoạch học SQL thành 1 buổi, mỗi buổi 60 phút")
+            button = preview.reply_markup.inline_keyboard[0][0].callback_data
+            busy.return_value = [(self.now.replace(hour=9), self.now.replace(hour=10))]
+            alert, = await self.click(button)
+            self.assertIn("trống", alert.text)
+            self.assertFalse(self.stored_tasks())
+            await self.command("Ngắt kết nối lịch Google")
+            self.assertFalse(token.exists())
+            self.assertIn("nội bộ", (await self.command("Mai mình rảnh lúc nào?"))[0].text)
+            self.assertIn("GEMINI_API_KEY", (await self.command("Giải thích SQL giúp mình"))[0].text)
+
     async def test_planning_access_and_offline(self):
         from planning import current
         for user, chat, kind in [(77, OWNER_ID, "private"), (OWNER_ID, -42, "group")]:

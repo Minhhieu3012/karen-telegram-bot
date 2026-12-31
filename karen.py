@@ -1,4 +1,5 @@
 import argparse
+import backup
 import asyncio
 import logging
 import os
@@ -22,6 +23,7 @@ from delivery import delivery_loop, recover
 import memory
 import companion
 import planning_chat
+import calendar_reader
 import checkins
 import briefings
 import recurrence
@@ -202,6 +204,7 @@ def render_start(ai_enabled: bool, style: companion.Style = companion.Style()) -
         "• Thử “Mình rảnh mỗi ngày từ 19h đến 21h” rồi “Chia kế hoạch học FastAPI thành 14 buổi, mỗi buổi 60 phút”.",
         "• /availability · /edit · /plan · /habit · /week — Giờ rảnh, sửa việc, kế hoạch, thói quen và báo cáo tuần",
         "• Thử “Gọi mình là Hiếu, nói ngắn gọn” hoặc /style để xem thiết lập.",
+        "• Hỏi “Mai mình rảnh lúc nào để học thêm một tiếng?” · /free · /calendar",
         "• /remember, /memories, /forget · /private on hoặc off",
         "• <code>/reset</code> — Bắt đầu cuộc trò chuyện mới với em",
     ])
@@ -532,6 +535,7 @@ def create_dispatcher(
         await message.answer(f"Đã làm mới cuộc trò chuyện rồi, {nickname()}. Em sẵn sàng nghe lệnh mới.")
 
     shown_plan = None
+    reader = calendar_reader.Reader(store.path.parent / calendar_reader.TOKEN)
 
     async def local_planning(message, request=None):
         nonlocal pending_style, shown_plan
@@ -540,7 +544,11 @@ def create_dispatcher(
                 request = planning_chat.intent(message.text)
             if not request:
                 return False
-            text, draft = await planning_chat.handle(store.path, *request, now(), assistant, shown_plan)
+            if request[0] == "calendar":
+                text = await calendar_reader.manage(reader, request[1], now(), memory.is_private(store.path))
+                draft = None
+            else:
+                text, draft = await planning_chat.handle(store.path, *request, now, assistant, shown_plan, reader)
         except ValueError as exc:
             shown_plan = None
             text, draft = str(exc), None
@@ -557,12 +565,12 @@ def create_dispatcher(
     async def plan_button(callback: CallbackQuery):
         _, did, version, op = callback.data.split(":")
         try:
-            reply, _ = planning_chat.action(store.path, int(did), int(version), op, now())
+            reply, _ = await planning_chat.action(store.path, int(did), int(version), op, now, reader=reader)
         except ValueError as exc:
             reply = str(exc)
         await callback.answer(reply, show_alert=True)
 
-    @dispatcher.message(Command("edit", "availability", "plan", "habit", "week"))
+    @dispatcher.message(Command("edit", "availability", "plan", "habit", "week", "calendar", "free"))
     async def planning_command(message: Message, command: CommandObject):
         await local_planning(message, (command.command, (command.args or "").strip()))
 
@@ -711,6 +719,7 @@ async def wait_for_telegram(bot: Bot) -> None:
 async def run(settings: Settings, *, background: bool = False) -> None:
     database = BASE_DIR / "data" / "tasks.sqlite3"
     store = TaskStore(database)
+    backup.ensure_ready(database)
     assistant: KarenAssistant | None = None
     if settings.gemini_api_key:
         client = GeminiInteractionClient(
@@ -729,6 +738,8 @@ async def run(settings: Settings, *, background: bool = False) -> None:
         LOGGER.info("Chưa đặt GEMINI_API_KEY; Karen chạy ở chế độ lệnh nhanh.")
 
     try:
+        stop_backup = asyncio.Event()
+        snapshots = asyncio.create_task(backup.daily_loop(database, stop_backup))
         async with Bot(settings.token) as bot:
             dispatcher = create_dispatcher(settings.owner_id, store, assistant=assistant)
             LOGGER.info("Đang dùng SQLite tại %s", database)
@@ -742,6 +753,8 @@ async def run(settings: Settings, *, background: bool = False) -> None:
                 worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
     finally:
+        stop_backup.set()
+        await snapshots
         if assistant is not None:
             await assistant.aclose()
 
@@ -769,7 +782,8 @@ def main() -> int:
         return 1
 
     try:
-        asyncio.run(run(settings, background=args.background))
+        with backup.single_instance(BASE_DIR / "data"):
+            asyncio.run(run(settings, background=args.background))
     except (TokenValidationError, TelegramUnauthorizedError):
         LOGGER.error("Telegram không chấp nhận KAREN_BOT_TOKEN. Kiểm tra lại token trong .env.")
         return 1

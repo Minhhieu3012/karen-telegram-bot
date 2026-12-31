@@ -87,6 +87,7 @@ class Draft:
     slots: list[Slot]
     missing: int
     remind: bool
+    calendar: str = "internal"
 
 
 def _windows(db, day):
@@ -102,23 +103,50 @@ def fits(db, start, end, exclude=0):
         (end, start, exclude)).fetchone()
 
 
-def _schedule(db, minutes, day, earliest):
+def free_slots(windows, busy):
+    """Subtract the union of half-open intervals, including overlapping events."""
+    result = []
+    ordered = sorted(busy)
+    for cursor, end in sorted(windows):
+        for left, right in ordered:
+            if left >= end:
+                break
+            if right <= cursor or left >= right:
+                continue
+            if cursor < left:
+                result.append((cursor, left))
+            cursor = max(cursor, right)
+        if cursor < end:
+            result.append((cursor, end))
+    return result
+
+
+def _free(db, day, earliest, external):
+    windows = [(max(a, earliest), b) for a, b in _windows(db, day) if b > earliest]
+    if not windows:
+        return []
+    busy = db.execute("SELECT start_utc,end_utc FROM busy_slots WHERE start_utc<? AND end_utc>?",
+                      (windows[-1][1], windows[0][0])).fetchall()
+    return free_slots(windows, busy + list(external))
+
+
+def available(path, day, now, external):
+    with closing(connect(path)) as db:
+        return _free(db, day, (int(now.timestamp()) // 60 + 1) * 60, external)
+
+
+def _schedule(db, minutes, day, earliest, external=()):
     if not 1 <= len(minutes) <= 50 or any(type(m) is not int or not 1 <= m <= 1440 for m in minutes):
         raise ValueError("Chọn 1–50 buổi, mỗi buổi từ 1 đến 1440 phút.")
     result = []
     for offset in range(HORIZON):
-        for a, b in _windows(db, day + timedelta(days=offset)):
-            cursor = max(a, earliest)
-            busy = db.execute("SELECT start_utc,end_utc FROM busy_slots WHERE start_utc<? AND end_utc>? "
-                              "ORDER BY start_utc", (b, a)).fetchall()
-            for left, right in busy + [(b, b)]:
-                while cursor + minutes[len(result)] * 60 <= left:
-                    length = minutes[len(result)]
-                    result.append((cursor, length))
-                    cursor += length * 60
-                    if len(result) == len(minutes):
-                        return result
-                cursor = max(cursor, right)
+        for cursor, end in _free(db, day + timedelta(days=offset), earliest, external):
+            while cursor + minutes[len(result)] * 60 <= end:
+                length = minutes[len(result)]
+                result.append((cursor, length))
+                cursor += length * 60
+                if len(result) == len(minutes):
+                    return result
     return result
 
 
@@ -128,7 +156,8 @@ def draft_plan(path, goal, minutes, start):
                 for t, m in _schedule(db, minutes, start, 0)]
 
 
-def preview(path, goal, minutes, now, *, titles=None, remind=False, originals=None):
+def preview(path, goal, minutes, now, *, titles=None, remind=False, originals=None,
+            external=(), calendar="internal"):
     if not 1 <= len(goal.strip()) <= 100:
         raise ValueError("Tên mục tiêu cần 1–100 ký tự.")
     day = now.astimezone(VIETNAM).date()
@@ -138,14 +167,14 @@ def preview(path, goal, minutes, now, *, titles=None, remind=False, originals=No
         raise ValueError("Mỗi buổi cần một tên ngắn, tối đa 100 ký tự.")
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        times = _schedule(db, minutes, day, (int(now.timestamp()) // 60 + 1) * 60)
+        times = _schedule(db, minutes, day, (int(now.timestamp()) // 60 + 1) * 60, external)
         if not times:
             raise ValueError(f"Thiếu chỗ cho cả {len(minutes)} buổi trong {HORIZON} ngày. "
                              "Thử nói “Mình rảnh thứ Hai, Tư và Sáu từ 19h đến 21h”.")
         slots = [Slot(t, m, titles[i], *(originals[i] if originals else (None, None)))
                  for i, (t, m) in enumerate(times)]
         payload = dict(goal=goal, start_date=day.isoformat(), slots=[asdict(s) for s in slots],
-                       missing=len(minutes)-len(slots), remind=remind)
+                       missing=len(minutes)-len(slots), remind=remind, calendar=calendar)
         # One current preview per private owner. Old buttons cannot approve a replacement.
         db.execute("DELETE FROM drafts")
         did = db.execute("INSERT INTO drafts(version,payload) VALUES(1,?)", (json.dumps(payload),)).lastrowid
@@ -166,7 +195,7 @@ def current(path):
         return _load(db)
 
 
-def decide(path, did, version, action, now, index=None):
+def decide(path, did, version, action, now, index=None, *, external=None):
     with closing(connect(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         draft = _load(db)
@@ -181,18 +210,21 @@ def decide(path, did, version, action, now, index=None):
             db.execute("UPDATE drafts SET version=version+1,payload=? WHERE id=?", (json.dumps(data), did))
             return _load(db)
         if action == "approve":
-            _approve(db, draft, int(now.timestamp()))
+            if draft.calendar == "google" and external is None:
+                raise ValueError("Em cần kiểm tra lại lịch Google trước khi duyệt.")
+            _approve(db, draft, int(now.timestamp()), external or ())
         elif action != "cancel":
             raise ValueError("Hãy chọn duyệt hoặc hủy.")
         db.execute("DELETE FROM drafts WHERE id=?", (did,))
         return None
 
 
-def _approve(db, draft, stamp):
+def _approve(db, draft, stamp, external):
     goal_id = None
     for slot in draft.slots:
         end = slot.start + slot.minutes * 60
-        if slot.start <= stamp or not fits(db, slot.start, end):
+        if (slot.start <= stamp or not fits(db, slot.start, end) or
+                any(a < end and b > slot.start for a, b in external)):
             raise ValueError("Giờ đã qua hoặc không còn trống. Em chưa ghi lịch, hãy lập lại bản nháp.")
         due = datetime.fromtimestamp(end, VIETNAM).date().isoformat()
         if slot.original:

@@ -154,6 +154,7 @@ async def delivery_loop(path: Path, bot: Bot, owner_id: int) -> None:
     while True:
         try:
             await dispatch_due(path, bot, owner_id, datetime.now(timezone.utc))
+            LOGGER.info("Reminder scan completed at %s", datetime.now(timezone.utc).isoformat())
         except Exception as exc:
             LOGGER.error("Reminder scan failed (%s)", type(exc).__name__)
         await asyncio.sleep(INTERVAL)
